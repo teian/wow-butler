@@ -64,7 +64,7 @@ pub struct AddonRelease {
 }
 
 /// An addon as listed by a source (search results, featured lists, matches).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RemoteAddon {
     pub source: AddonSourceId,
@@ -80,6 +80,24 @@ pub struct RemoteAddon {
     pub releases: Vec<AddonRelease>,
     #[serde(default = "default_true")]
     pub downloads_allowed: bool,
+}
+
+impl Default for RemoteAddon {
+    fn default() -> Self {
+        Self {
+            source: AddonSourceId::default(),
+            external_id: String::new(),
+            name: String::new(),
+            summary: None,
+            author: None,
+            thumbnail_url: None,
+            website_url: None,
+            download_count: None,
+            updated_at: None,
+            releases: Vec::new(),
+            downloads_allowed: true,
+        }
+    }
 }
 
 impl RemoteAddon {
@@ -108,7 +126,7 @@ fn newest_first(a: &AddonRelease, b: &AddonRelease) -> std::cmp::Ordering {
 }
 
 /// Another source that publishes the same addon as an installed one.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AddonAlternative {
     pub source: AddonSourceId,
@@ -116,6 +134,17 @@ pub struct AddonAlternative {
     pub name: String,
     #[serde(default = "default_true")]
     pub downloads_allowed: bool,
+}
+
+impl Default for AddonAlternative {
+    fn default() -> Self {
+        Self {
+            source: AddonSourceId::default(),
+            external_id: String::new(),
+            name: String::new(),
+            downloads_allowed: true,
+        }
+    }
 }
 
 impl AddonAlternative {
@@ -134,7 +163,7 @@ impl AddonAlternative {
 }
 
 /// An addon present in an installation's `Interface/AddOns` folder.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct InstalledAddon {
     pub id: String,
@@ -165,6 +194,36 @@ pub struct InstalledAddon {
     pub alternatives_checked_at: Option<String>,
     pub latest_release: Option<AddonRelease>,
     pub interfaces: Vec<u32>,
+}
+
+impl Default for InstalledAddon {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            folders: Vec::new(),
+            source: None,
+            external_id: None,
+            author: None,
+            summary: None,
+            thumbnail_url: None,
+            website_url: None,
+            installed_version: None,
+            installed_release_id: None,
+            installed_at: None,
+            channel: ReleaseChannel::Stable,
+            auto_update: true,
+            ignored: false,
+            pinned: false,
+            external: false,
+            downloads_allowed: true,
+            manual_source: false,
+            alternatives: Vec::new(),
+            alternatives_checked_at: None,
+            latest_release: None,
+            interfaces: Vec::new(),
+        }
+    }
 }
 
 impl InstalledAddon {
@@ -248,6 +307,17 @@ mod tests {
         let out = serde_json::to_value(&r).unwrap();
         assert_eq!(out["downloadUrl"], "https://x/y.zip");
         assert_eq!(out["channel"], "beta");
+    }
+
+    #[test]
+    fn rust_defaults_match_flutter_constructor_defaults() {
+        assert!(RemoteAddon::default().downloads_allowed);
+        assert!(AddonAlternative::default().downloads_allowed);
+        let installed = InstalledAddon::default();
+        assert!(installed.auto_update);
+        assert!(installed.downloads_allowed);
+        assert_eq!(installed.channel, ReleaseChannel::Stable);
+        assert!(!installed.ignored && !installed.pinned && !installed.external);
     }
 
     #[test]
