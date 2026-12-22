@@ -45,7 +45,7 @@
 
 ## 5. Addon scanner, matching and management services
 
-- [ ] 5.1 Port addon folder scanner (top-level dirs/links, skip dot names, TOC selection/parsing, fingerprint computation, `hasAnyToc`, sorting, unreadable-folder handling).
+- [x] 5.1 Port addon folder scanner (top-level dirs/links, skip dot names, TOC selection/parsing, fingerprint computation, `hasAnyToc`, sorting, unreadable-folder handling).
 - [ ] 5.2 Port `AddonService.sync` reconciliation: keep managed folders, re-identify entries without source/website-only, preserve preferences/IDs, priority matching, website-only match deferral/alternatives, unconfirmed website assignments, local addon creation, module attachment, local TOC refresh, sorting, warnings; add tests using mock sources/folders.
 - [ ] 5.3 Port alternatives/relink behavior: `withAlternatives` search limits/author/name normalization, checked timestamp/failed retry, downloadable alternative selection in priority order, `relink` version recognition and alternative bookkeeping, manual source handling; port `source_matching`/`source_fallback`/`website_only` relevant tests.
 - [ ] 5.4 Port update checking: per-source grouped `getMany`, latest release per channel/date/stability, metadata refresh, `hasUpdate`/pinned/ignored/autoUpdate local/website-only rules, warnings, `markUpToDate`; port model/update state tests.

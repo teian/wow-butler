@@ -9,10 +9,12 @@
 // Keep the one-way crate dependency explicit until source-backed services land.
 use wow_butler_sources as _;
 
+pub mod addon_scanner;
 pub mod installation_detector;
 pub mod installation_settings;
 pub mod storage;
 
+pub use addon_scanner::{scan_addon_folders, scan_addon_folders_sync, scan_folder_sync};
 pub use installation_detector::{DetectorPlatform, InstallationDetector};
 pub use installation_settings::{InstallationError, InstallationManager};
 pub use storage::{Storage, StorageError};
