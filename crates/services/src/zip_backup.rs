@@ -1,10 +1,11 @@
 //! ZIP snapshots — ported from `lib/services/backup/zip_backup_service.dart`.
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use chrono::{Local, NaiveDateTime};
-use serde_json::json;
+use serde_json::{Value, json};
 use walkdir::WalkDir;
 use wow_butler_core::models::{InstalledAddon, WowInstallation};
 use wow_butler_core::sync::{backup_fingerprint_sync, is_wow_temp_file};
@@ -30,6 +31,12 @@ pub struct ZipBackup {
     pub path: PathBuf,
     pub created_at: NaiveDateTime,
     pub size_bytes: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct ZipCreateOutcome {
+    pub backup: ZipBackup,
+    pub created: bool,
 }
 
 impl ZipBackup {
@@ -88,6 +95,88 @@ impl ZipBackupService {
             created_at: Local::now().naive_local(),
             size_bytes,
         })
+    }
+
+    /// Create only when the newest archive with the same scope has a different
+    /// fingerprint. At most the 20 newest archives are inspected.
+    pub async fn create_if_changed(
+        &self,
+        backup_root: &Path,
+        inst: &WowInstallation,
+        addons: &[InstalledAddon],
+        scope: BackupScope,
+        suffix: Option<&str>,
+    ) -> Result<ZipCreateOutcome, ZipBackupError> {
+        let fingerprint = fingerprint_async(inst, scope).await?;
+        if let Some((backup, previous)) = self.latest_with_scope(backup_root, inst, scope).await?
+            && previous.as_deref() == Some(fingerprint.as_str())
+        {
+            return Ok(ZipCreateOutcome {
+                backup,
+                created: false,
+            });
+        }
+        let backup = self
+            .create(backup_root, inst, addons, scope, suffix, Some(fingerprint))
+            .await?;
+        Ok(ZipCreateOutcome {
+            backup,
+            created: true,
+        })
+    }
+
+    async fn latest_with_scope(
+        &self,
+        backup_root: &Path,
+        inst: &WowInstallation,
+        scope: BackupScope,
+    ) -> Result<Option<(ZipBackup, Option<String>)>, ZipBackupError> {
+        for backup in self.list(backup_root, inst).await?.into_iter().take(20) {
+            let Some(manifest) = read_manifest_json(&backup.path).await else {
+                continue;
+            };
+            let Some(manifest_scope) = manifest.get("scope").and_then(Value::as_object) else {
+                continue;
+            };
+            if manifest_scope.get("addons").and_then(Value::as_bool) == Some(scope.addons)
+                && manifest_scope.get("wtf").and_then(Value::as_bool) == Some(scope.wtf)
+            {
+                let fingerprint = manifest
+                    .get("fingerprint")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                return Ok(Some((backup, fingerprint)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Delete only unsuffixed scheduled archives beyond `keep`; zero keeps all.
+    pub async fn prune(
+        &self,
+        backup_root: &Path,
+        inst: &WowInstallation,
+        keep: usize,
+    ) -> Result<(), ZipBackupError> {
+        if keep == 0 {
+            return Ok(());
+        }
+        let scheduled: Vec<ZipBackup> = self
+            .list(backup_root, inst)
+            .await?
+            .into_iter()
+            .filter(|backup| {
+                backup
+                    .path
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().len() == 19)
+                    .unwrap_or(false)
+            })
+            .collect();
+        for old in scheduled.into_iter().skip(keep) {
+            tokio::fs::remove_file(old.path).await?;
+        }
+        Ok(())
     }
 
     /// List current and unmerged legacy archives, newest first.
@@ -183,6 +272,20 @@ impl ZipBackupService {
         }
         Ok(directory)
     }
+}
+
+async fn read_manifest_json(path: &Path) -> Option<Value> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let file = std::fs::File::open(path).ok()?;
+        let mut archive = zip::ZipArchive::new(file).ok()?;
+        let mut manifest = archive.by_name(MANIFEST_NAME).ok()?;
+        let mut text = String::new();
+        manifest.read_to_string(&mut text).ok()?;
+        serde_json::from_str(&text).ok()
+    })
+    .await
+    .ok()?
 }
 
 async fn fingerprint_async(

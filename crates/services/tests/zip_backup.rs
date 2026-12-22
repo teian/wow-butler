@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use wow_butler_core::models::{GameFlavor, WowClientType, WowInstallation};
@@ -138,4 +139,97 @@ async fn lists_legacy_archives_that_could_not_be_merged() {
         parents,
         HashSet::from(["retail".to_string(), "retail-12345678".to_string()])
     );
+}
+
+#[tokio::test]
+async fn change_detection_skips_unchanged_and_separates_scopes() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let root = temp.path().join("backups");
+    let service = ZipBackupService;
+    let scope = BackupScope::wtf_only();
+
+    let first = service
+        .create_if_changed(&root, &inst, &[], scope, Some("vor-update"))
+        .await
+        .unwrap();
+    assert!(first.created);
+    let second = service
+        .create_if_changed(&root, &inst, &[], scope, Some("vor-update"))
+        .await
+        .unwrap();
+    assert!(!second.created);
+    assert_eq!(first.backup.path, second.backup.path);
+
+    let config = inst.wtf_path().join("Config.wtf");
+    write(&config, "SET a \"1\"");
+    std::fs::File::options()
+        .write(true)
+        .open(&config)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(1_893_456_000))
+        .unwrap();
+    assert!(
+        !service
+            .create_if_changed(&root, &inst, &[], scope, Some("vor-update"))
+            .await
+            .unwrap()
+            .created
+    );
+    write(&inst.wtf_path().join("x.old"), "noise");
+    assert!(
+        !service
+            .create_if_changed(&root, &inst, &[], scope, Some("vor-update"))
+            .await
+            .unwrap()
+            .created
+    );
+
+    let full = service
+        .create_if_changed(&root, &inst, &[], BackupScope::all(), None)
+        .await
+        .unwrap();
+    assert!(full.created);
+    write(&config, "SET a \"2\"");
+    let changed = service
+        .create_if_changed(&root, &inst, &[], scope, Some("changed"))
+        .await
+        .unwrap();
+    assert!(changed.created);
+    assert_eq!(service.list(&root, &inst).await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn prune_deletes_only_old_unsuffixed_archives_and_zero_keeps_all() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let root = temp.path().join("backups");
+    let directory = root.join("retail");
+    for day in 1..=5 {
+        write(&directory.join(format!("2026-01-0{day}_00-00-00.zip")), "x");
+    }
+    let manual = directory.join("2026-01-06_00-00-00_manuell.zip");
+    let pre_restore = directory.join("2026-01-07_00-00-00_pre-restore.zip");
+    write(&manual, "x");
+    write(&pre_restore, "x");
+    let service = ZipBackupService;
+
+    service.prune(&root, &inst, 3).await.unwrap();
+
+    assert!(!directory.join("2026-01-01_00-00-00.zip").exists());
+    assert!(!directory.join("2026-01-02_00-00-00.zip").exists());
+    for day in 3..=5 {
+        assert!(
+            directory
+                .join(format!("2026-01-0{day}_00-00-00.zip"))
+                .exists()
+        );
+    }
+    assert!(manual.exists());
+    assert!(pre_restore.exists());
+
+    let oldest = directory.join("2025-12-31_00-00-00.zip");
+    write(&oldest, "x");
+    service.prune(&root, &inst, 0).await.unwrap();
+    assert!(oldest.exists());
 }

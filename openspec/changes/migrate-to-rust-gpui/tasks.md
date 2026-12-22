@@ -60,7 +60,7 @@
 ## 6. Backups and scheduler
 
 - [x] 6.1 Port ZIP backup create: directory per slug with legacy folder adoption, scope AddOns/WTF + temp-file exclusion, manifest JSON (installation/createdAt/scope/fingerprint/addons), relative forward-slash entries, `.partial` rename, timestamp/suffix naming; port `zip_backup_test` creation/layout cases.
-- [ ] 6.2 Port ZIP backup change detection/fingerprint and retention pruning (same-scope newest 20 lookup, unchanged return, prune only unsuffixed beyond retention, keep on 0), plus listing across current/legacy dirs with filename timestamp/mtime fallback and sorting; tests.
+- [x] 6.2 Port ZIP backup change detection/fingerprint and retention pruning (same-scope newest 20 lookup, unchanged return, prune only unsuffixed beyond retention, keep on 0), plus listing across current/legacy dirs with filename timestamp/mtime fallback and sorting; tests.
 - [ ] 6.3 Port ZIP restore (pre-restore snapshot with scope, safe extraction to `.wow-butler-restore`, scoped mirror with WTF temp exclusion, staging cleanup), manifest reading; tests including pre-restore rollback behavior.
 - [ ] 6.4 Port Git backup service: git detection/error, `ensureRepo` (init, branch symbolic-ref, `.gitattributes`, `.gitignore`, origin add/set-url), slug/legacy folder migration, mirror with exclusions, `addons.json`/`installation.json`, staging/no-change detection, identity fallback, commit message/outcome, auto push and push error reporting; tests with local bare remotes/temp repos (skip clearly if git absent).
 - [ ] 6.5 Port Git history (100 commits, slug/legacy paths), `manifestAt` with legacy fallback, restore (pre-restore commit, `git archive --format=tar`, safe extraction, scoped mirror), legacy slug fallback; tests.

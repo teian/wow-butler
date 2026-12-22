@@ -34,4 +34,4 @@ pub use installation_detector::{DetectorPlatform, InstallationDetector};
 pub use installation_settings::{InstallationError, InstallationManager};
 pub use storage::{Storage, StorageError};
 pub use website_install::{WebsiteInstallFlow, WebsitePhase, WebsiteSnapshot};
-pub use zip_backup::{ZipBackup, ZipBackupError, ZipBackupService};
+pub use zip_backup::{ZipBackup, ZipBackupError, ZipBackupService, ZipCreateOutcome};
