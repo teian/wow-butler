@@ -31,3 +31,8 @@ dirs = "6"
 # Multi-thread async runtime for background services (downloads, scans,
 # backups). Bridged into GPUI foreground entity updates (task 1.6).
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+
+# Native file dialogs via the XDG desktop portal (no GTK dependency) and
+# opening URLs/folders with the platform handler (task 1.5).
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+open = "5"

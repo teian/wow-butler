@@ -51,6 +51,8 @@ pub struct Root {
     icon_light: Arc<Image>,
     /// Demo background-task progress (task 1.6 spike), 0.0..=1.0.
     progress: f32,
+    /// Result of the demo folder dialog (task 1.5 spike).
+    picked_folder: Option<String>,
 }
 
 impl Root {
@@ -74,6 +76,7 @@ impl Root {
                 assets::ICON_LIGHT.to_vec(),
             )),
             progress: 0.0,
+            picked_folder: None,
         }
     }
 
@@ -256,7 +259,46 @@ impl Render for Root {
                     .text_size(px(13.))
                     .text_color(tokens.muted)
                     .child("Inhalt (Prototyp)")
-                    .child(format!("Hintergrund-Task: {:.0}%", self.progress * 100.0)),
+                    .child(format!("Hintergrund-Task: {:.0}%", self.progress * 100.0))
+                    // Task 1.5 spike: native folder dialog via XDG portal.
+                    .child(
+                        div()
+                            .id("pick-folder")
+                            .mt(px(8.))
+                            .px(px(12.))
+                            .py(px(6.))
+                            .rounded(px(6.))
+                            .bg(tokens.surface)
+                            .border_1()
+                            .border_color(tokens.border)
+                            .text_color(tokens.fg)
+                            .hover(|s| s.bg(tokens.alt))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                let (tx, mut rx) =
+                                    tokio::sync::mpsc::unbounded_channel::<Option<String>>();
+                                runtime().spawn(async move {
+                                    let picked = crate::platform::pick_folder().await;
+                                    let _ = tx.send(picked.map(|p| p.display().to_string()));
+                                });
+                                // Context::spawn hands us this view's WeakEntity.
+                                cx.spawn(async move |weak, cx| {
+                                    if let Some(result) = rx.recv().await {
+                                        let _ = weak.update(cx, |entity, cx| {
+                                            entity.picked_folder = result;
+                                            cx.notify();
+                                        });
+                                    }
+                                })
+                                .detach();
+                            }))
+                            .child("Ordner wählen…"),
+                    )
+                    .child(
+                        self.picked_folder
+                            .clone()
+                            .map(|p| format!("Gewählt: {p}"))
+                            .unwrap_or_default(),
+                    ),
             )
     }
 }
