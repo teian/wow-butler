@@ -1,0 +1,90 @@
+[
+  {
+    "id": "5dbc09001eb85782",
+    "name": "Absolute Leveling",
+    "folders": ["AbsoluteLeveling"],
+    "source": "curseforge",
+    "externalId": "1756654",
+    "author": "ApeTheory",
+    "summary": "Leveling guide",
+    "thumbnailUrl": "https://example.com/thumb.png",
+    "websiteUrl": "https://www.curseforge.com/wow/addons/absolute-leveling",
+    "installedVersion": "1.9.14",
+    "installedReleaseId": "10219673",
+    "installedAt": "2026-12-12T22:33:37.458653",
+    "channel": "stable",
+    "autoUpdate": true,
+    "ignored": false,
+    "pinned": false,
+    "external": false,
+    "downloadsAllowed": true,
+    "manualSource": false,
+    "alternatives": [
+      {
+        "source": "wago",
+        "externalId": "abc123",
+        "name": "Absolute Leveling",
+        "downloadsAllowed": true
+      }
+    ],
+    "alternativesCheckedAt": "2026-12-17T10:08:25.560025",
+    "latestRelease": {
+      "id": "10219673",
+      "version": "1.9.14",
+      "channel": "stable",
+      "downloadUrl": "https://edge.forgecdn.net/files/1.zip",
+      "releasedAt": "2026-12-11T16:31:13.800Z",
+      "fileName": "AbsoluteLeveling-1.9.14.zip",
+      "changelogUrl": "https://example.com/changelog",
+      "interfaces": [110200, 110205],
+      "dependencies": ["SomeLib"],
+      "size": 123456
+    },
+    "interfaces": [11509, 16001, 20506, 50504, 120000]
+  },
+  {
+    "id": "local0000000001",
+    "name": "My Local Addon",
+    "folders": ["MyLocalAddon", "MyLocalAddon_Options"],
+    "source": null,
+    "externalId": null,
+    "author": "Me",
+    "installedVersion": "0.1",
+    "channel": "stable",
+    "autoUpdate": true,
+    "ignored": false,
+    "pinned": false,
+    "external": true,
+    "downloadsAllowed": true,
+    "manualSource": false,
+    "alternatives": [],
+    "latestRelease": null,
+    "interfaces": [110200]
+  },
+  {
+    "id": "webonly000000001",
+    "name": "Website Only Addon",
+    "folders": ["WebsiteOnly"],
+    "source": "curseforge",
+    "externalId": "999",
+    "author": "Author",
+    "installedVersion": "2.0",
+    "installedReleaseId": "500",
+    "channel": "beta",
+    "autoUpdate": false,
+    "ignored": true,
+    "pinned": true,
+    "external": false,
+    "downloadsAllowed": false,
+    "manualSource": true,
+    "alternatives": [],
+    "latestRelease": {
+      "id": "501",
+      "version": "2.1",
+      "channel": "beta",
+      "downloadUrl": "",
+      "releasedAt": "2026-12-01T00:00:00Z"
+    },
+    "interfaces": []
+  }
+]

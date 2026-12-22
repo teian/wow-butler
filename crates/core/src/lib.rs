@@ -3,3 +3,6 @@
 //! This crate is intentionally headless: no network, no async runtime, no
 //! GPUI and no platform APIs. Everything here is unit- and integration-testable
 //! without a display.
+
+pub mod datetime;
+pub mod models;

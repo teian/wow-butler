@@ -1,0 +1,56 @@
+{
+  "themeMode": "dark",
+  "installations": [
+    {
+      "id": "b1a85dcb6a7b2a7e219d7a23e99f0e233925bbf7",
+      "label": "Retail",
+      "clientPath": "/games/World of Warcraft/_retail_",
+      "clientType": "retail",
+      "flavor": "retail",
+      "gameVersion": "12.1.5.70783"
+    },
+    {
+      "id": "07339bf1a171cb586779921e31e12cb5110701cf",
+      "label": "Classic Era",
+      "clientPath": "/games/World of Warcraft/_classic_era_",
+      "clientType": "classicEra",
+      "flavor": "vanilla",
+      "gameVersion": "1.15.9.70576"
+    }
+  ],
+  "selectedInstallationId": "07339bf1a171cb586779921e31e12cb5110701cf",
+  "sourcePriority": ["wowup", "wowinterface", "curseforge", "tukui", "wago"],
+  "disabledSources": ["github"],
+  "curseforgeApiKey": "test-key-not-real",
+  "wagoApiKey": null,
+  "githubToken": null,
+  "updateCheckMinutes": 360,
+  "parallelDownloads": 5,
+  "preferDownloadableSource": true,
+  "downloadsDirectory": null,
+  "autoUpdate": true,
+  "checkOnStart": true,
+  "defaultChannel": "stable",
+  "backupBeforeUpdate": true,
+  "minimizeToTray": true,
+  "zipBackup": {
+    "enabled": true,
+    "directory": "/backups",
+    "includeAddons": true,
+    "includeWtf": true,
+    "intervalHours": 24,
+    "retention": 10,
+    "lastRunAt": "2026-12-17T10:08:48.933633"
+  },
+  "gitBackup": {
+    "enabled": false,
+    "repoPath": null,
+    "remoteUrl": null,
+    "branch": "main",
+    "includeAddonFiles": true,
+    "includeWtf": true,
+    "autoPush": false,
+    "intervalHours": 24,
+    "lastRunAt": null
+  }
+}
