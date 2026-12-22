@@ -148,6 +148,37 @@ impl InstallationManager {
         self.storage.save_settings(settings).await?;
         Ok(true)
     }
+
+    /// Detect installed clients, refresh version/flavor metadata for known IDs,
+    /// then add newly discovered clients. Returns only the number newly added.
+    pub async fn detect_installations(
+        &self,
+        settings: &mut AppSettings,
+    ) -> Result<usize, InstallationError> {
+        let found = self.detector.detect().await?;
+        for installation in &found {
+            let Some(known) = settings
+                .installations
+                .iter()
+                .find(|known| known.id == installation.id)
+                .cloned()
+            else {
+                continue;
+            };
+            if known.game_version != installation.game_version {
+                let mut refreshed = known;
+                refreshed.flavor = installation.flavor;
+                // Flutter's copyWith ignores a null gameVersion. Preserve that
+                // behavior when build metadata disappears: the flavor refreshes
+                // but the last known version remains stored.
+                if let Some(version) = &installation.game_version {
+                    refreshed.game_version = Some(version.clone());
+                }
+                self.update_installation(settings, &refreshed).await?;
+            }
+        }
+        Ok(self.add_installations(settings, &found).await?)
+    }
 }
 
 #[cfg(test)]
@@ -306,5 +337,72 @@ mod tests {
         let loaded = storage.load_settings().await;
         assert_eq!(loaded, settings);
         assert!(!manager.dedupe_installations(&mut settings).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn detect_refreshes_known_metadata_and_adds_new_clients() {
+        let temp = tempfile::tempdir().unwrap();
+        let (manager, storage) = manager(&temp);
+        let root = temp
+            .path()
+            .join(".wine/drive_c/Program Files (x86)/World of Warcraft");
+        let classic = root.join("_classic_");
+        std::fs::create_dir_all(classic.join("Interface")).unwrap();
+        std::fs::write(classic.join(".flavor.info"), "WoW\nwow_classic\n").unwrap();
+        let build_info = root.join(".build.info");
+        std::fs::write(&build_info, "Product|Version\nwow_classic|4.4.0.1\n").unwrap();
+        let mut settings = AppSettings::default();
+
+        let found = manager.detector().detect().await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].flavor, GameFlavor::Cata);
+        assert_eq!(
+            manager
+                .add_installations(&mut settings, &found)
+                .await
+                .unwrap(),
+            1
+        );
+        let classic_id = found[0].id.clone();
+
+        std::fs::write(&build_info, "Product|Version\nwow_classic|5.5.0.12345\n").unwrap();
+        assert_eq!(
+            manager.detect_installations(&mut settings).await.unwrap(),
+            0
+        );
+        assert_eq!(settings.installations.len(), 1);
+        assert_eq!(
+            settings.installations[0].game_version.as_deref(),
+            Some("5.5.0.12345")
+        );
+        assert_eq!(settings.installations[0].flavor, GameFlavor::Mists);
+        assert_eq!(storage.load_settings().await, settings);
+
+        std::fs::create_dir_all(root.join("_retail_/Interface")).unwrap();
+        assert_eq!(
+            manager.detect_installations(&mut settings).await.unwrap(),
+            1
+        );
+        assert_eq!(settings.installations.len(), 2);
+        assert_eq!(
+            settings.selected_installation_id.as_deref(),
+            Some(classic_id.as_str())
+        );
+        assert_eq!(storage.load_settings().await, settings);
+
+        // Match Flutter copyWith: losing .build.info refreshes flavor but does
+        // not erase the last known version.
+        std::fs::remove_file(&build_info).unwrap();
+        assert_eq!(
+            manager.detect_installations(&mut settings).await.unwrap(),
+            0
+        );
+        let refreshed = settings
+            .installations
+            .iter()
+            .find(|installation| installation.id == classic_id)
+            .unwrap();
+        assert_eq!(refreshed.game_version.as_deref(), Some("5.5.0.12345"));
+        assert_eq!(refreshed.flavor, GameFlavor::Mists);
     }
 }

@@ -796,4 +796,53 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].id, "b");
     }
+
+    #[tokio::test]
+    async fn detect_finds_sorted_clients_in_steam_proton_prefix() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join(
+            ".local/share/Steam/steamapps/compatdata/123/pfx/drive_c/Program Files (x86)/World of Warcraft",
+        );
+        let _ = create_client(&root, "_anniversary_");
+        let _ = create_client(&root, "_retail_");
+        let _ = create_client(&root, "_classic_era_");
+        let detector = detector(DetectorPlatform::Linux, temp.path());
+
+        let found = detector.detect().await.unwrap();
+        let types: Vec<WowClientType> = found.iter().map(|install| install.client_type).collect();
+        let flavors: Vec<GameFlavor> = found.iter().map(|install| install.flavor).collect();
+        assert_eq!(
+            types,
+            [
+                WowClientType::Retail,
+                WowClientType::ClassicEra,
+                WowClientType::Anniversary,
+            ]
+        );
+        assert_eq!(
+            flavors,
+            [GameFlavor::Retail, GameFlavor::Vanilla, GameFlavor::Tbc]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn detect_collapses_symlinked_steam_routes() {
+        let temp = tempfile::tempdir().unwrap();
+        let steam = temp.path().join(".local/share/Steam");
+        let client = create_client(
+            &steam.join("steamapps/compatdata/123/pfx/drive_c/Program Files/World of Warcraft"),
+            "_retail_",
+        );
+        std::fs::create_dir_all(temp.path().join(".steam")).unwrap();
+        std::os::unix::fs::symlink(&steam, temp.path().join(".steam/steam")).unwrap();
+        let detector = detector(DetectorPlatform::Linux, temp.path());
+
+        let found = detector.detect().await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].client_path,
+            path_string(&std::fs::canonicalize(client).unwrap())
+        );
+    }
 }
