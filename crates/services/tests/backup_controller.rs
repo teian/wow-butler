@@ -1,15 +1,20 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use chrono::NaiveDateTime;
 use wow_butler_core::models::{
-    AppSettings, GameFlavor, GitBackupSettings, ReleaseChannel, WowClientType, WowInstallation,
-    ZipBackupSettings,
+    AddonRelease, AddonSourceId, AppSettings, GameFlavor, GitBackupSettings, InstalledAddon,
+    ReleaseChannel, WowClientType, WowInstallation, ZipBackupSettings,
 };
 use wow_butler_core::sync::BackupScope;
 use wow_butler_services::addon_service::AddonService;
 use wow_butler_services::addons_controller::{AddonsController, LogLevel};
 use wow_butler_services::backup_controller::BackupController;
 use wow_butler_services::git_backup::GitBackupService;
+use wow_butler_services::scheduler::Scheduler;
 use wow_butler_services::storage::Storage;
 use wow_butler_services::zip_backup::ZipBackupService;
 use wow_butler_sources::{ApiClient, SourceRegistry};
@@ -88,6 +93,27 @@ fn backup_controller(
         factory_addons.clone()
     });
     (controller, addons)
+}
+
+fn timestamp() -> NaiveDateTime {
+    NaiveDateTime::parse_from_str("2026-01-01T00:00:00", "%Y-%m-%dT%H:%M:%S").unwrap()
+}
+
+fn update_record(id: &str) -> InstalledAddon {
+    InstalledAddon {
+        id: id.to_string(),
+        name: id.to_string(),
+        source: Some(AddonSourceId::CurseForge),
+        external_id: Some(id.to_string()),
+        installed_release_id: Some("old".to_string()),
+        latest_release: Some(AddonRelease {
+            id: "new".to_string(),
+            version: "2.0".to_string(),
+            download_url: "https://cdn.example.invalid/new.zip".to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
 }
 
 #[tokio::test]
@@ -257,4 +283,191 @@ async fn zip_errors_are_contained_and_still_finish_run() {
             .last_run_at
             .is_some()
     );
+}
+
+#[tokio::test]
+async fn scheduler_honors_zip_due_interval_and_disabled_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let root = temp.path().join("zip");
+    let mut settings = settings(&inst, &root, &temp.path().join("repo"));
+    settings.zip_backup.enabled = true;
+    settings.zip_backup.interval_hours = 1;
+    settings.zip_backup.last_run_at = None;
+    settings.update_check_minutes = 0;
+    let storage = Storage::new(temp.path().join("data"));
+    let (backup, addons) = backup_controller(&inst, &storage, &settings);
+    let now = Arc::new(Mutex::new(timestamp()));
+    let backup = backup.with_clock({
+        let now = now.clone();
+        move || *now.lock().unwrap()
+    });
+    let probe = backup.clone();
+    let scheduler = Scheduler::new(backup, move |_| addons.clone(), {
+        let now = now.clone();
+        move || *now.lock().unwrap()
+    });
+
+    scheduler.tick().await;
+    assert_eq!(probe.zip_list_version(), 1);
+    scheduler.tick().await;
+    assert_eq!(probe.zip_list_version(), 1);
+
+    *now.lock().unwrap() += chrono::Duration::minutes(30);
+    scheduler.tick().await;
+    assert_eq!(probe.zip_list_version(), 1);
+    *now.lock().unwrap() += chrono::Duration::minutes(30);
+    scheduler.tick().await;
+    assert_eq!(probe.zip_list_version(), 2);
+
+    probe
+        .update_settings(|settings| settings.zip_backup.enabled = false)
+        .await
+        .unwrap();
+    *now.lock().unwrap() += chrono::Duration::hours(2);
+    scheduler.tick().await;
+    assert_eq!(probe.zip_list_version(), 2);
+    scheduler.cancel();
+}
+
+#[tokio::test]
+async fn scheduler_waits_full_update_interval_and_filters_auto_updates() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let mut settings = settings(&inst, &temp.path().join("zip"), &temp.path().join("repo"));
+    settings.update_check_minutes = 60;
+    settings.auto_update = true;
+    let storage = Storage::new(temp.path().join("data"));
+    let (backup, addons) = backup_controller(&inst, &storage, &settings);
+    let mut pinned = update_record("pinned");
+    pinned.pinned = true;
+    let mut ignored = update_record("ignored");
+    ignored.ignored = true;
+    let mut opted_out = update_record("opted-out");
+    opted_out.auto_update = false;
+    let mut website = update_record("website");
+    website.downloads_allowed = false;
+    addons.set_addons(vec![
+        update_record("normal"),
+        pinned,
+        ignored,
+        opted_out,
+        website,
+    ]);
+    let now = Arc::new(Mutex::new(timestamp()));
+    let backup = backup.with_clock({
+        let now = now.clone();
+        move || *now.lock().unwrap()
+    });
+    let factory_addons = addons.clone();
+    let scheduler = Scheduler::new(backup, move |_| factory_addons.clone(), {
+        let now = now.clone();
+        move || *now.lock().unwrap()
+    });
+
+    scheduler.tick().await;
+    assert!(addons.state().last_checked.is_none());
+    assert!(addons.state().queue.is_empty());
+    *now.lock().unwrap() += chrono::Duration::minutes(59);
+    scheduler.tick().await;
+    assert!(addons.state().last_checked.is_none());
+    *now.lock().unwrap() += chrono::Duration::minutes(1);
+    scheduler.tick().await;
+
+    let state = addons.state();
+    assert!(state.last_checked.is_some());
+    let ids: Vec<&str> = state
+        .queue
+        .iter()
+        .map(|item| item.addon_id.as_str())
+        .collect();
+    assert_eq!(ids, ["normal"]);
+    scheduler.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scheduler_skips_concurrent_ticks() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let mut settings = settings(&inst, &temp.path().join("zip"), &temp.path().join("repo"));
+    settings.update_check_minutes = 0;
+    let storage = Storage::new(temp.path().join("data"));
+    let (backup, addons) = backup_controller(&inst, &storage, &settings);
+    let now = Arc::new(Mutex::new(timestamp()));
+    let backup = backup.with_clock({
+        let now = now.clone();
+        move || *now.lock().unwrap()
+    });
+    let calls = Arc::new(AtomicUsize::new(0));
+    let scheduler = Scheduler::new(backup, move |_| addons.clone(), {
+        let calls = calls.clone();
+        let now = now.clone();
+        move || {
+            let call = calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if call == 1 {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            *now.lock().unwrap()
+        }
+    });
+    calls.store(0, Ordering::SeqCst);
+
+    let first = tokio::spawn({
+        let scheduler = scheduler.clone();
+        async move { scheduler.tick().await }
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(scheduler.is_running());
+    tokio::time::timeout(Duration::from_millis(50), scheduler.tick())
+        .await
+        .unwrap();
+    first.await.unwrap();
+    assert!(!scheduler.is_running());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    scheduler.cancel();
+}
+
+#[tokio::test]
+async fn scheduler_honors_git_due_interval_and_disabled_settings() {
+    let git = GitBackupService;
+    if git.git_version().await.is_none() {
+        eprintln!("skipping Git scheduler test: git is not available");
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let mut settings = settings(&inst, &temp.path().join("zip"), &temp.path().join("repo"));
+    settings.zip_backup.enabled = false;
+    settings.git_backup.enabled = true;
+    settings.git_backup.interval_hours = 1;
+    settings.git_backup.last_run_at = None;
+    settings.update_check_minutes = 0;
+    let storage = Storage::new(temp.path().join("data"));
+    let (backup, addons) = backup_controller(&inst, &storage, &settings);
+    let now = Arc::new(Mutex::new(timestamp()));
+    let backup = backup.with_clock({
+        let now = now.clone();
+        move || *now.lock().unwrap()
+    });
+    let probe = backup.clone();
+    let scheduler = Scheduler::new(backup, move |_| addons.clone(), {
+        let now = now.clone();
+        move || *now.lock().unwrap()
+    });
+
+    scheduler.tick().await;
+    assert_eq!(probe.git_history_version(), 1);
+    scheduler.tick().await;
+    assert_eq!(probe.git_history_version(), 1);
+    *now.lock().unwrap() += chrono::Duration::hours(1);
+    scheduler.tick().await;
+    assert_eq!(probe.git_history_version(), 2);
+    probe
+        .update_settings(|settings| settings.git_backup.enabled = false)
+        .await
+        .unwrap();
+    *now.lock().unwrap() += chrono::Duration::hours(2);
+    scheduler.tick().await;
+    assert_eq!(probe.git_history_version(), 2);
+    scheduler.cancel();
 }

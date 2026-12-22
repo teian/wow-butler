@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use chrono::Local;
+use chrono::{Local, NaiveDateTime};
 use wow_butler_core::datetime::format_flutter;
 use wow_butler_core::models::{AppSettings, InstalledAddon, WowInstallation};
 use wow_butler_core::sync::BackupScope;
@@ -49,6 +49,7 @@ pub struct BackupController {
     logs: Arc<Mutex<Vec<BackupLogEntry>>>,
     zip_list_version: Arc<AtomicU64>,
     git_history_version: Arc<AtomicU64>,
+    clock: Arc<dyn Fn() -> NaiveDateTime + Send + Sync + 'static>,
 }
 
 impl BackupController {
@@ -66,7 +67,17 @@ impl BackupController {
             logs: Arc::new(Mutex::new(Vec::new())),
             zip_list_version: Arc::new(AtomicU64::new(0)),
             git_history_version: Arc::new(AtomicU64::new(0)),
+            clock: Arc::new(|| Local::now().naive_local()),
         }
+    }
+
+    pub fn with_clock(mut self, clock: impl Fn() -> NaiveDateTime + Send + Sync + 'static) -> Self {
+        self.clock = Arc::new(clock);
+        self
+    }
+
+    fn now(&self) -> NaiveDateTime {
+        (self.clock)()
     }
 
     pub fn state(&self) -> BackupState {
@@ -202,8 +213,7 @@ impl BackupController {
         }
         if let Err(error) = self
             .update_settings(|settings| {
-                settings.zip_backup.last_run_at =
-                    Some(format_flutter(Local::now().naive_local(), false));
+                settings.zip_backup.last_run_at = Some(format_flutter(self.now(), false));
             })
             .await
         {
@@ -270,8 +280,7 @@ impl BackupController {
         }
         if let Err(error) = self
             .update_settings(|settings| {
-                settings.git_backup.last_run_at =
-                    Some(format_flutter(Local::now().naive_local(), false));
+                settings.git_backup.last_run_at = Some(format_flutter(self.now(), false));
             })
             .await
         {
