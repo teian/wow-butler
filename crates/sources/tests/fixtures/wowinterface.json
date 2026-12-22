@@ -1,0 +1,14 @@
+[
+  {
+    "UID": 1,
+    "UIName": "Fixture Addon",
+    "UIAuthorName": "Fixture Author",
+    "UICompatibility": [{"version": "11.0.2"}],
+    "UIDownloadMonthly": 20,
+    "UIDownloadTotal": 42,
+    "UIDate": 0,
+    "UIVersion": "1.0.0",
+    "UIIMG_Thumbs": ["https://cdn.example.invalid/wowinterface.png"],
+    "UIFileInfoURL": "https://example.invalid/wowinterface"
+  }
+]

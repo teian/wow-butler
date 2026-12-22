@@ -298,6 +298,76 @@ async fn download_requests_resolve_fresh_url_and_offer_browser_then_wowup() {
 }
 
 #[tokio::test]
+async fn download_request_order_retries_cdn_with_wowup_agent() {
+    let server = MockServer::start().await;
+    let source = cf_source(&server, Some(KEY));
+    let cdn_url = format!("{}/cdn/addon.zip", server.uri());
+    Mock::given(method("GET"))
+        .and(path("/v1/mods/42/files/1234/download-url"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": cdn_url})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cdn/addon.zip"))
+        .and(header("x-api-key", KEY))
+        .and(header_regex("user-agent", &exact_header(BROWSER)))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cdn/addon.zip"))
+        .and(header("x-api-key", KEY))
+        .and(header_regex(
+            "user-agent",
+            &exact_header(CurseForgeSource::wowup_cf_user_agent()),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"zip".to_vec()))
+        .mount(&server)
+        .await;
+
+    let requests = source
+        .download_requests(&remote("42"), &release())
+        .await
+        .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let api = ApiClient::new();
+    let first = api
+        .download(
+            &requests[0].uri,
+            &temp.path().join("first.zip"),
+            Some(&requests[0].headers),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(first.status_code, Some(403));
+    api.download(
+        &requests[1].uri,
+        &temp.path().join("second.zip"),
+        Some(&requests[1].headers),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(temp.path().join("second.zip")).unwrap(),
+        b"zip"
+    );
+
+    let requests = server.received_requests().await.unwrap();
+    let cdn: Vec<_> = requests
+        .iter()
+        .filter(|request| request.url.path() == "/cdn/addon.zip")
+        .collect();
+    assert_eq!(cdn.len(), 2);
+    assert_eq!(cdn[0].headers["user-agent"], BROWSER);
+    assert_eq!(
+        cdn[1].headers["user-agent"],
+        CurseForgeSource::wowup_cf_user_agent()
+    );
+}
+
+#[tokio::test]
 async fn download_requests_fall_back_on_error_empty_url_and_missing_key() {
     let release = release();
     let addon = remote("42");
@@ -321,6 +391,22 @@ async fn download_requests_fall_back_on_error_empty_url_and_missing_key() {
     Mock::given(method("GET"))
         .and(path("/v1/mods/42/files/1234/download-url"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": ""})))
+        .mount(&server)
+        .await;
+    let requests = source.download_requests(&addon, &release).await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.uri.as_str() == release.download_url)
+    );
+
+    let server = MockServer::start().await;
+    let source = cf_source(&server, Some(KEY));
+    Mock::given(method("GET"))
+        .and(path("/v1/mods/42/files/1234/download-url"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data": "not a valid absolute URL"})),
+        )
         .mount(&server)
         .await;
     let requests = source.download_requests(&addon, &release).await.unwrap();

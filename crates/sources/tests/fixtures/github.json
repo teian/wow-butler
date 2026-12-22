@@ -1,0 +1,11 @@
+{
+  "name": "Fixture",
+  "description": "Sanitized GitHub fixture",
+  "owner": {
+    "login": "FixtureOwner",
+    "avatar_url": "https://cdn.example.invalid/github.png"
+  },
+  "html_url": "https://github.com/FixtureOwner/Fixture",
+  "stargazers_count": 42,
+  "pushed_at": "2026-01-02T03:04:05Z"
+}

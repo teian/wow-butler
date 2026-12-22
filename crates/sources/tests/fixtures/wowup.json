@@ -1,0 +1,19 @@
+{
+  "addons": [
+    {
+      "id": "fixture",
+      "repository_name": "Fixture Addon",
+      "description": "<p>Sanitized WowUp fixture</p>",
+      "owner_name": "Fixture Author",
+      "homepage": "https://example.invalid/fixture",
+      "total_download_count": 42,
+      "current_release": {
+        "id": 420,
+        "tag_name": "1.0.0",
+        "download_url": "https://cdn.example.invalid/wowup.zip",
+        "game_versions": [{"game_type": "retail", "interface": 110200}]
+      }
+    }
+  ],
+  "recent": []
+}

@@ -1,0 +1,34 @@
+{
+  "data": {
+    "popular": [
+      {
+        "id": 42,
+        "slug": "fixture-addon",
+        "name": "Fixture Addon",
+        "summary": "Sanitized CurseForge fixture",
+        "authors": [{"name": "Fixture Author"}],
+        "logo": {"thumbnailUrl": "https://cdn.example.invalid/logo.png"},
+        "links": {"websiteUrl": "https://www.curseforge.com/wow/addons/fixture-addon"},
+        "downloadCount": 42,
+        "dateReleased": "2026-01-02T03:04:05Z",
+        "allowModDistribution": true,
+        "latestFiles": [
+          {
+            "id": 420,
+            "displayName": "Fixture1.0.0.zip",
+            "fileName": "Fixture-1.0.0.zip",
+            "downloadUrl": "https://cdn.example.invalid/fixture.zip",
+            "releaseType": 1,
+            "fileDate": "2026-01-02T03:04:05Z",
+            "fileLength": 123,
+            "sortableGameVersions": [{"gameVersionTypeId": 517}],
+            "modules": [{"name": "Fixture", "fingerprint": 123}],
+            "dependencies": []
+          }
+        ]
+      }
+    ],
+    "recentlyUpdated": [],
+    "featured": []
+  }
+}

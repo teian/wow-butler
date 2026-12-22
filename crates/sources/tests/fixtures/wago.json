@@ -1,0 +1,18 @@
+{
+  "data": [
+    {
+      "id": "fixture",
+      "display_name": "Fixture Addon",
+      "summary": "Sanitized Wago fixture",
+      "authors": [{"name": "Fixture Author"}],
+      "thumbnail_image": "https://cdn.example.invalid/wago.png",
+      "download_count": 42,
+      "releases": {
+        "stable": {
+          "label": "1.0.0",
+          "download_link": "https://cdn.example.invalid/wago.zip"
+        }
+      }
+    }
+  ]
+}

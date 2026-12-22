@@ -1,0 +1,14 @@
+[
+  {
+    "id": 1,
+    "name": "Fixture Addon",
+    "slug": "fixture",
+    "small_desc": "Sanitized TukUI fixture",
+    "author": "Fixture Author",
+    "patch": ["11.0.2"],
+    "last_update": "2026-01-02",
+    "version": "1.0.0",
+    "url": "https://cdn.example.invalid/tukui.zip",
+    "web_url": "https://example.invalid/tukui"
+  }
+]
