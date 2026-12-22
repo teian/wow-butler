@@ -8,13 +8,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
-use gpui_kit::component::Sizable as _;
+use gpui_kit::component::{
+    Sizable as _, WindowExt as _, button::ButtonVariant, label::Label, notification::Notification,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::activity::ActivityLog;
+use crate::activity::{ActivityEntry, ActivityLog, ActivityToast, activity_color, activity_icon};
 use crate::design::{
-    Icon, IconName, apply_theme, assets, icon_button, progress_with_style, with_tooltip,
+    Icon, IconName, apply_theme, assets, current as current_design, icon_button,
+    progress_with_style, with_tooltip,
 };
 use crate::runtime::{AppServices, AppState, AppView, InitError};
 use crate::shell::{
@@ -22,6 +25,7 @@ use crate::shell::{
     status_summary, subtitle_for, version_transition, view_label,
 };
 use crate::theme::{Accents, FONT_MONO, FONT_SANS, ThemeMode, Tokens, fl};
+use wow_butler_core::format::format_date_time;
 use wow_butler_core::models::{AppSettings, AppThemeMode, WowInstallation};
 use wow_butler_core::strings::ui;
 use wow_butler_services::{AddonsController, AddonsState, QueueItem, QueueStage};
@@ -53,6 +57,7 @@ pub struct Root {
     icon_light: Arc<Image>,
     controllers: HashMap<String, AddonsController>,
     queue_expanded: bool,
+    _activity_task: Option<Task<()>>,
 }
 
 impl Root {
@@ -78,11 +83,83 @@ impl Root {
             icon_light: assets::logo(false),
             controllers: HashMap::new(),
             queue_expanded: true,
+            _activity_task: None,
         };
+        root.subscribe_activity(cx);
         root.ensure_controllers(cx);
         let system_dark = is_system_dark(window);
         apply_theme(cx, root.theme_mode, system_dark);
         root
+    }
+
+    fn subscribe_activity(&mut self, cx: &mut Context<Self>) {
+        let mut entries = self.activity.subscribe();
+        self._activity_task = Some(cx.spawn(async move |weak, cx| {
+            loop {
+                match entries.recv().await {
+                    Ok(entry) => {
+                        let _ = weak.update_in(cx, |root, window, cx| {
+                            if entry.toast {
+                                root.show_toast(entry, window, cx);
+                            }
+                            cx.notify();
+                        });
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = weak.update_in(cx, |_, _, cx| cx.notify());
+                        continue;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }));
+    }
+
+    fn show_toast(&self, entry: ActivityEntry, window: &mut Window, cx: &mut Context<Self>) {
+        // Flutter hides the current SnackBar before showing the next one. The
+        // per-entry id prevents an older timer from dismissing the new toast.
+        window.remove_notification::<ActivityToast>(cx);
+        let level = entry.level;
+        let accents = Accents::new();
+        let notification = Notification::new()
+            .id1::<ActivityToast>(entry.id)
+            .message(entry.message.clone())
+            .icon(
+                Icon::new(activity_icon(level))
+                    .with_size(px(16.))
+                    .text_color(activity_color(level, &accents)),
+            )
+            .placement(Anchor::BottomCenter)
+            .autohide(false)
+            .bg(fl(0xFF0F172A))
+            .text_color(fl(0xFFF1F5F9))
+            .rounded(px(6.));
+        window.push_notification(notification, cx);
+
+        let duration = ActivityLog::toast_duration(level);
+        let id = entry.id;
+        cx.spawn_in(window, async move |_, cx| {
+            cx.background_executor().timer(duration).await;
+            let _ = cx.update(|window, cx| {
+                window.remove_notification1::<ActivityToast>(id, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn open_activity_dialog(&self, window: &mut Window, cx: &mut App) {
+        let view = cx.new(|cx| ActivityDialogView::new(self.activity.clone(), cx));
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title("Protokoll")
+                .width(px(680.))
+                .centered()
+                .ok_text("Schließen")
+                .ok_variant(ButtonVariant::Default)
+                .on_ok(|_, _, _| true)
+                .on_cancel(|_, _, _| true)
+                .child(view.clone())
+        });
     }
 
     /// Refresh the local snapshot from the composition root so settings changes
@@ -509,7 +586,7 @@ impl Root {
                     .min_h_0()
                     .child(self.render_content(tokens))
                     .child(self.render_update_queue(cx, tokens, accents, addons))
-                    .child(self.render_status_bar(tokens, accents, addons)),
+                    .child(self.render_status_bar(cx, tokens, accents, addons)),
             )
     }
 
@@ -624,6 +701,7 @@ impl Root {
 
     fn render_status_bar(
         &self,
+        cx: &mut Context<Self>,
         tokens: &Tokens,
         accents: &Accents,
         addons: &AddonsState,
@@ -676,6 +754,9 @@ impl Root {
                     .hover(|style| {
                         style.text_color(if errors > 0 { accents.red } else { tokens.fg })
                     })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_activity_dialog(window, cx);
+                    }))
                     .child(summary.protocol),
             )
             .child(div().flex_none().w(px(16.)))
@@ -842,6 +923,105 @@ impl Root {
             })
             .into_any_element()
     }
+}
+
+struct ActivityDialogView {
+    activity: ActivityLog,
+    _activity_task: Option<Task<()>>,
+}
+
+impl ActivityDialogView {
+    fn new(activity: ActivityLog, cx: &mut Context<Self>) -> Self {
+        let mut entries = activity.subscribe();
+        let task = cx.spawn(async move |weak, cx| {
+            loop {
+                match entries.recv().await {
+                    Ok(_) => {
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                        continue;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+        Self {
+            activity,
+            _activity_task: Some(task),
+        }
+    }
+}
+
+impl Render for ActivityDialogView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        activity_dialog_content(&self.activity, cx)
+    }
+}
+
+fn activity_dialog_content(log: &ActivityLog, cx: &App) -> AnyElement {
+    let design = current_design(cx);
+    let tokens = design.tokens;
+    let accents = design.accents;
+    let entries = log.entries();
+    if entries.is_empty() {
+        return div()
+            .w_full()
+            .h(px(460.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(13.))
+            .text_color(tokens.muted)
+            .child("Noch keine Ereignisse.")
+            .into_any_element();
+    }
+
+    div()
+        .id("activity-entries")
+        .w_full()
+        .h(px(460.))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .children(entries.into_iter().map(|entry| {
+            let color = activity_color(entry.level, &accents);
+            div()
+                .flex()
+                .items_start()
+                .gap(px(10.))
+                .py(px(8.))
+                .border_b_1()
+                .border_color(tokens.border)
+                .child(
+                    Icon::new(activity_icon(entry.level))
+                        .with_size(px(16.))
+                        .text_color(color)
+                        .mt(px(2.)),
+                )
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Label::new(entry.message.clone())
+                            .id(format!("activity-message-{}", entry.id))
+                            .selectable(true)
+                            .text_size(px(13.))
+                            .text_color(tokens.fg),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .ml(px(12.))
+                        .font_family(FONT_MONO)
+                        .text_size(px(11.))
+                        .text_color(tokens.muted)
+                        .whitespace_nowrap()
+                        .child(format_date_time(Some(entry.created_at))),
+                )
+                .into_any_element()
+        }))
+        .into_any_element()
 }
 
 fn client_item(
@@ -1171,6 +1351,7 @@ impl Render for Root {
 /// main window.
 pub fn run() {
     let activity = ActivityLog::default();
+    let app_activity = activity.clone();
     gpui_kit::application()
         // Embed the complete Lucide/GPUI Kit catalog: the UI never fetches
         // icons from the network. Application PNG logos are embedded separately.
@@ -1179,11 +1360,17 @@ pub fn run() {
             gpui_kit::init(cx);
             assets::load_fonts(cx);
 
+            let activity = app_activity.clone();
+            let initialization_activity = activity.clone();
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             runtime().spawn(async move {
-                let _ = tx.send(AppServices::initialize(crate::paths::data_dir()).await);
+                let result = AppServices::initialize_with_activity(
+                    crate::paths::data_dir(),
+                    initialization_activity,
+                )
+                .await;
+                let _ = tx.send(result);
             });
-            let activity = activity.clone();
             let window_activity = activity.clone();
             let bounds = Bounds::centered(None, size(px(1260.), px(800.)), cx);
             let window_task = gpui_kit::open_window(
@@ -1215,6 +1402,8 @@ pub fn run() {
             })
             .detach();
         });
+    // The log is memory-only and is explicitly empty after every quit.
+    activity.clear();
 }
 
 #[cfg(test)]

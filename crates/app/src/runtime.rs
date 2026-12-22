@@ -116,12 +116,29 @@ pub struct AppServices {
 
 impl AppServices {
     pub async fn initialize(data_dir: PathBuf) -> Result<Self, InitError> {
-        Self::initialize_with_detector(data_dir, InstallationDetector::new()).await
+        Self::initialize_with_activity(data_dir, ActivityLog::default()).await
+    }
+
+    pub async fn initialize_with_activity(
+        data_dir: PathBuf,
+        activity: ActivityLog,
+    ) -> Result<Self, InitError> {
+        Self::initialize_with_detector_and_activity(data_dir, InstallationDetector::new(), activity)
+            .await
     }
 
     pub async fn initialize_with_detector(
         data_dir: PathBuf,
         detector: InstallationDetector,
+    ) -> Result<Self, InitError> {
+        Self::initialize_with_detector_and_activity(data_dir, detector, ActivityLog::default())
+            .await
+    }
+
+    pub async fn initialize_with_detector_and_activity(
+        data_dir: PathBuf,
+        detector: InstallationDetector,
+        activity: ActivityLog,
     ) -> Result<Self, InitError> {
         let storage = Storage::new(data_dir);
         let mut settings = storage.load_settings().await;
@@ -149,7 +166,7 @@ impl AppServices {
             api,
             addon_service,
             installation_manager,
-            activity: ActivityLog::default(),
+            activity,
             state: Arc::new(Mutex::new(state)),
             controllers: Arc::new(Mutex::new(HashMap::new())),
         })
@@ -348,9 +365,14 @@ mod tests {
             DetectorPlatform::Linux,
             temp.path().to_path_buf(),
         );
-        let services = AppServices::initialize_with_detector(temp.path().join("data"), detector)
-            .await
-            .unwrap();
+        let activity = ActivityLog::default();
+        let services = AppServices::initialize_with_detector_and_activity(
+            temp.path().join("data"),
+            detector,
+            activity.clone(),
+        )
+        .await
+        .unwrap();
         let state = services.state();
         assert_eq!(state.settings.installations.len(), 1);
         assert_eq!(state.selected_installation_id.as_deref(), Some("b"));
@@ -376,5 +398,6 @@ mod tests {
         assert_eq!(services.state().view, AppView::Backups);
         services.record_error("initialization failed");
         assert_eq!(services.activity().error_count(), 1);
+        assert_eq!(activity.error_count(), 1);
     }
 }

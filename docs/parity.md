@@ -114,7 +114,7 @@ verification required before it counts as at parity.
 ### desktop-shell
 - [x] Main window + custom title bar — manual: task 1.3 (screenshot)
 - [~] Navigation/sidebar/status bar/queue — auto: task 7.3 presentation tests and isolated shell/queue render smoke; manual interaction and page-by-page parity: task 7.17
-- [ ] Activity log + toasts + Protokoll dialog — manual: task 7.4
+- [~] Activity log + toasts + Protokoll dialog — auto: task 7.4 model tests and isolated error-toast/dialog smoke; manual parity: task 7.17
 - [ ] My Addons page — manual: task 7.5
 - [ ] System tray + close-to-tray — manual: tasks 1.4, 7.13
 - [ ] Background scheduler — auto: task 6.7 (time-injected)
@@ -131,6 +131,12 @@ Task 7.3 notes:
 - GPUI `test-support` interaction tests remain task 7.16. Its current dependency
   chain selects `proptest 1.12` (Rust 1.88), while the workspace declares Rust
   1.85; do not enable it without deliberately resolving that toolchain mismatch.
+
+Task 7.4 notes:
+- Initialization/settings errors use the shared activity log and have isolated
+  toast/dialog smoke coverage. Addon/backup controller log vectors still need an
+  app-side bridge when pages are connected in task 7.5, including preservation
+  of `toast: false`; do not claim controller logging parity before that wiring.
 
 ### build-packaging
 - [x] Cargo build + pinned toolchain + `Cargo.lock` — auto: task 1.1

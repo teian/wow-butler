@@ -278,6 +278,12 @@ fn apply_palette(theme: &mut ComponentTheme, design: DesignTheme) {
     theme.link_hover = a.blue_hover.into();
     theme.link_active = a.blue_hover.into();
     theme.overlay = fl(0x8A000000).into();
+    theme.notification.placement = Anchor::BottomCenter;
+    theme.notification.width = px(480.0);
+    theme.notification.max_items = 1;
+    theme.notification.margins.bottom = px(STATUS_BAR_HEIGHT + 16.0);
+    theme.notification.margins.left = px(16.0);
+    theme.notification.margins.right = px(16.0);
 
     // Base palette entries are also used by source badges and charts.
     theme.red = a.red.into();
@@ -1008,7 +1014,7 @@ mod tests {
     use crate::theme::{Accents, FONT_MONO, FONT_SANS, ThemeMode, Tokens};
     use gpui_kit::assets::AllAssets;
     use gpui_kit::component::theme::Theme as ComponentTheme;
-    use gpui_kit::{AssetSource, Hsla, px};
+    use gpui_kit::{Anchor, AssetSource, Hsla, px};
 
     #[test]
     fn palette_maps_flutter_tokens_to_component_theme() {
@@ -1033,6 +1039,10 @@ mod tests {
         assert_eq!(theme.font_size, px(type_scale::BODY));
         assert_eq!(theme.radius, px(radii::CONTROL));
         assert_eq!(theme.radius_lg, px(radii::CARD));
+        assert_eq!(theme.notification.width, px(480.0));
+        assert_eq!(theme.notification.placement, Anchor::BottomCenter);
+        assert_eq!(theme.notification.max_items, 1);
+        assert_eq!(theme.notification.margins.bottom, px(44.0));
     }
 
     #[test]
