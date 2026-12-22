@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io::{Cursor, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -11,6 +12,8 @@ use wow_butler_core::models::{
     InstalledAddon, ReleaseChannel, RemoteAddon, WowClientType, WowInstallation,
 };
 use wow_butler_services::addon_service::{AddonService, ProgressCallback};
+use wow_butler_services::addons_controller::{AddonsController, LogLevel, QueueStage};
+use wow_butler_services::storage::Storage;
 use wow_butler_sources::addon_source::{AddonMatch, AddonSource, SourceResult};
 use wow_butler_sources::curseforge_source::CurseForgeSource;
 use wow_butler_sources::{ApiClient, SharedSource, SourceRegistry};
@@ -119,6 +122,20 @@ fn remote(id: &str, name: &str, download_url: String) -> RemoteAddon {
             interfaces: vec![110200],
             ..Default::default()
         }],
+        ..Default::default()
+    }
+}
+
+fn target(remote: &RemoteAddon) -> InstalledAddon {
+    InstalledAddon {
+        id: format!("id-{}", remote.external_id),
+        name: remote.name.clone(),
+        folders: vec![remote.name.clone()],
+        source: Some(remote.source),
+        external_id: Some(remote.external_id.clone()),
+        installed_release_id: Some("old".to_string()),
+        installed_version: Some("0.9".to_string()),
+        latest_release: remote.releases.first().cloned(),
         ..Default::default()
     }
 }
@@ -393,4 +410,143 @@ async fn update_marks_an_already_installed_release_without_downloading() {
         remote.releases[0].id
     );
     assert!(!inst.interface_path().join(".wow-butler-staging").exists());
+}
+
+#[tokio::test]
+async fn controller_parallel_updates_commit_all_and_backup_once() {
+    let server = MockServer::start().await;
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let mut source = InstallSource::new();
+    let mut targets = Vec::new();
+    for name in ["Alpha", "Beta", "Gamma"] {
+        let id = name.to_lowercase();
+        let remote = remote(&id, name, format!("{}/{name}.zip", server.uri()));
+        let toc = format!("{name}/{name}.toc");
+        let title = format!("## Title: {name}\n");
+        let lua = format!("{name}/main.lua");
+        let body = zip_bytes(&[(toc.as_str(), title.as_str()), (lua.as_str(), "--")]);
+        Mock::given(method("GET"))
+            .and(path(format!("/{name}.zip")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+            .mount(&server)
+            .await;
+        source.by_id.insert(id, remote.clone());
+        targets.push(target(&remote));
+    }
+    let addon_service = service(registry(Arc::new(source)));
+    let storage = Storage::new(temp.path().join("data"));
+    let settings = AppSettings {
+        parallel_downloads: 2,
+        backup_before_update: true,
+        ..Default::default()
+    };
+    let backup_calls = Arc::new(AtomicUsize::new(0));
+    let hook_calls = backup_calls.clone();
+    let controller =
+        AddonsController::new(inst.clone(), addon_service, storage.clone(), move || {
+            settings.clone()
+        })
+        .with_backup_hook(move |_, _| {
+            let calls = hook_calls.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok("WTF gesichert → /tmp/backup".to_string())
+            }
+        });
+    controller.set_addons(targets.clone());
+
+    controller.update_many(&targets).await;
+
+    assert_eq!(backup_calls.load(Ordering::SeqCst), 1);
+    let state = controller.state();
+    assert!(state.queue_done());
+    assert_eq!(state.queue.len(), 3);
+    assert!(
+        state
+            .queue
+            .iter()
+            .all(|item| item.stage == QueueStage::Done && item.progress == 1.0)
+    );
+    assert_eq!(state.addons.len(), 3);
+    assert_eq!(
+        state.backup_message.as_deref(),
+        Some("WTF gesichert → /tmp/backup")
+    );
+    let persisted = storage.load_addons(&inst.id).await;
+    assert_eq!(persisted.len(), 3);
+    for name in ["Alpha", "Beta", "Gamma"] {
+        assert!(inst.addons_path().join(name).join("main.lua").exists());
+    }
+    assert!(!inst.interface_path().join(".wow-butler-staging").exists());
+    controller.clear_queue();
+    assert!(controller.state().queue.is_empty());
+    assert!(controller.state().backup_message.is_none());
+}
+
+#[tokio::test]
+async fn controller_marks_failed_reinstall_and_clears_finished_queue() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/bad.zip"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let remote = remote("bad", "Bad", format!("{}/bad.zip", server.uri()));
+    let mut source = InstallSource::new();
+    source.by_id.insert("bad".to_string(), remote.clone());
+    let addon_service = service(registry(Arc::new(source)));
+    let storage = Storage::new(temp.path().join("data"));
+    let controller = AddonsController::new(inst.clone(), addon_service, storage, || {
+        AppSettings::default()
+    });
+    let mut addon = target(&remote);
+    addon.installed_release_id = Some(remote.releases[0].id.clone());
+    controller.set_addons(vec![addon.clone()]);
+
+    controller.reinstall(&addon).await;
+
+    let state = controller.state();
+    assert_eq!(state.queue.len(), 1);
+    assert_eq!(state.queue[0].stage, QueueStage::Failed);
+    assert!(state.queue[0].error.as_deref().unwrap().contains("500"));
+    assert!(
+        controller
+            .logs()
+            .iter()
+            .any(|entry| entry.level == LogLevel::Error)
+    );
+    controller.clear_queue();
+    assert!(controller.state().queue.is_empty());
+}
+
+#[tokio::test]
+async fn controller_local_install_clears_progress_and_logs_success() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let archive = temp.path().join("local.zip");
+    write_zip(&archive, &[("Foo/Foo.toc", "## Title: Foo\n")]);
+    let remote = remote("7", "Foo", String::new());
+    let release = remote.releases[0].clone();
+    let addon_service = service(registry(Arc::new(InstallSource::new())));
+    let storage = Storage::new(temp.path().join("data"));
+    let controller = AddonsController::new(inst.clone(), addon_service, storage, || {
+        AppSettings::default()
+    });
+
+    assert!(
+        controller
+            .install(&remote, &release, None, Some(&archive))
+            .await
+    );
+    assert!(controller.state().installing.is_empty());
+    assert!(
+        controller
+            .logs()
+            .iter()
+            .any(|entry| entry.level == LogLevel::Success)
+    );
+    assert!(inst.addons_path().join("Foo/Foo.toc").exists());
 }

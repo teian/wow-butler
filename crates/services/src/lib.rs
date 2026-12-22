@@ -11,6 +11,8 @@ use wow_butler_sources as _;
 
 pub mod addon_scanner;
 pub mod addon_service;
+pub mod addons_controller;
+pub mod async_limiter;
 mod ids;
 pub mod installation_detector;
 pub mod installation_settings;
@@ -20,6 +22,10 @@ pub use addon_scanner::{scan_addon_folders, scan_addon_folders_sync, scan_folder
 pub use addon_service::{
     AddonError, AddonService, AddonsResult, PreparedInstall, ProgressCallback, UpdatePlan,
 };
+pub use addons_controller::{
+    AddonsController, AddonsState, LogEntry, LogLevel, QueueItem, QueueStage,
+};
+pub use async_limiter::AsyncLimiter;
 pub use installation_detector::{DetectorPlatform, InstallationDetector};
 pub use installation_settings::{InstallationError, InstallationManager};
 pub use storage::{Storage, StorageError};
