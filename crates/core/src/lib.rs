@@ -7,6 +7,7 @@
 pub mod archive;
 pub mod datetime;
 pub mod fingerprint;
+pub mod format;
 pub mod limiter;
 pub mod models;
 pub mod sync;

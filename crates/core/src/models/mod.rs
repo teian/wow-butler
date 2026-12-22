@@ -7,12 +7,14 @@
 //! raw string guarantees byte-exact round-trips.
 
 pub mod addon;
+pub mod addon_category;
 pub mod addon_folder;
 pub mod app_settings;
 pub mod game_flavor;
 pub mod wow_installation;
 
 pub use addon::*;
+pub use addon_category::*;
 pub use addon_folder::*;
 pub use app_settings::*;
 pub use game_flavor::*;
