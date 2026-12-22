@@ -13,6 +13,7 @@ pub mod addon_scanner;
 pub mod addon_service;
 pub mod addons_controller;
 pub mod async_limiter;
+pub mod download_watcher;
 mod ids;
 pub mod installation_detector;
 pub mod installation_settings;
@@ -26,6 +27,7 @@ pub use addons_controller::{
     AddonsController, AddonsState, LogEntry, LogLevel, QueueItem, QueueStage,
 };
 pub use async_limiter::AsyncLimiter;
+pub use download_watcher::DownloadWatcher;
 pub use installation_detector::{DetectorPlatform, InstallationDetector};
 pub use installation_settings::{InstallationError, InstallationManager};
 pub use storage::{Storage, StorageError};
