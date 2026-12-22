@@ -12,8 +12,8 @@ use chrono::Duration as ChronoDuration;
 use futures::future::join_all;
 use wow_butler_core::datetime::{format_flutter, parse_naive};
 use wow_butler_core::models::{
-    AddonAlternative, AddonFolder, AddonSourceId, InstalledAddon, ReleaseChannel, RemoteAddon,
-    WowInstallation,
+    AddonAlternative, AddonFolder, AddonRelease, AddonSourceId, InstalledAddon, ReleaseChannel,
+    RemoteAddon, WowInstallation,
 };
 use wow_butler_core::util::is_known_external_addon;
 use wow_butler_sources::addon_source::{AddonMatch, SourceError};
@@ -338,6 +338,120 @@ impl AddonService {
             latest_release: remote.latest_for(channel).cloned(),
             interfaces: toc.map(|toc| toc.interfaces()).unwrap_or_default(),
         }
+    }
+
+    /// Refresh managed addon metadata and latest releases, grouping IDs per
+    /// source and running independent source lookups in parallel.
+    pub async fn check_updates(
+        &self,
+        inst: &WowInstallation,
+        addons: &[InstalledAddon],
+    ) -> AddonsResult {
+        let registry = self.registry();
+        let mut groups: Vec<(AddonSourceId, Vec<InstalledAddon>)> = Vec::new();
+        for addon in addons.iter().filter(|addon| addon.is_managed()) {
+            let Some(source_id) = addon.source else {
+                continue;
+            };
+            if let Some((_, group)) = groups
+                .iter_mut()
+                .find(|(candidate, _)| *candidate == source_id)
+            {
+                group.push(addon.clone());
+            } else {
+                groups.push((source_id, vec![addon.clone()]));
+            }
+        }
+
+        let lookups = groups.into_iter().map(|(source_id, group)| {
+            let source = registry.get(source_id).cloned();
+            let flavor = inst.flavor;
+            async move {
+                let Some(source) = source else {
+                    return (
+                        source_id,
+                        Some("Quelle nicht konfiguriert".to_string()),
+                        Ok::<Vec<RemoteAddon>, SourceError>(Vec::new()),
+                    );
+                };
+                if !source.is_available() {
+                    return (
+                        source_id,
+                        Some(
+                            source
+                                .unavailable_reason()
+                                .unwrap_or_else(|| "null".to_string()),
+                        ),
+                        Ok::<Vec<RemoteAddon>, SourceError>(Vec::new()),
+                    );
+                }
+                let mut seen = HashSet::new();
+                let ids: Vec<String> = group
+                    .iter()
+                    .filter_map(|addon| addon.external_id.clone())
+                    .filter(|id| seen.insert(id.clone()))
+                    .collect();
+                let result = source.get_many(&ids, flavor).await;
+                (source_id, None, result)
+            }
+        });
+        let mut remotes: HashMap<String, RemoteAddon> = HashMap::new();
+        let mut warnings = Vec::new();
+        for (source_id, unavailable, result) in join_all(lookups).await {
+            if let Some(reason) = unavailable {
+                warnings.push(format!("{}: {reason}", source_id.label()));
+                continue;
+            }
+            match result {
+                Ok(found) => {
+                    for remote in found {
+                        remotes.insert(remote.key(), remote);
+                    }
+                }
+                Err(error) => warnings.push(format!("{}: {error}", source_id.label())),
+            }
+        }
+
+        let updated = addons
+            .iter()
+            .map(|addon| {
+                let mut updated = addon.clone();
+                let key = addon.remote_key();
+                if let Some(remote) = key.as_ref().and_then(|key| remotes.get(key)) {
+                    updated.name = remote.name.clone();
+                    updated.author = remote.author.clone();
+                    updated.summary = remote.summary.clone();
+                    updated.thumbnail_url = remote.thumbnail_url.clone();
+                    updated.website_url = remote.website_url.clone();
+                    updated.downloads_allowed = remote.downloads_allowed;
+                    updated.latest_release = remote.latest_for(addon.channel).cloned();
+                }
+                updated
+            })
+            .collect();
+        AddonsResult {
+            addons: updated,
+            warnings,
+        }
+    }
+
+    /// Record a freshly confirmed release as the latest release of one addon.
+    pub fn mark_up_to_date(
+        &self,
+        addons: &[InstalledAddon],
+        addon: &InstalledAddon,
+        release: &AddonRelease,
+    ) -> Vec<InstalledAddon> {
+        addons
+            .iter()
+            .map(|existing| {
+                let mut existing = existing.clone();
+                if existing.id == addon.id {
+                    existing.latest_release = Some(release.clone());
+                }
+                existing
+            })
+            .collect()
     }
 
     /// Search other active text sources for the same addon and update its

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use wow_butler_core::models::{
@@ -22,8 +22,10 @@ struct MockSource {
     search_results: Vec<RemoteAddon>,
     by_id: HashMap<String, RemoteAddon>,
     fail_matching: bool,
+    fail_get_many: bool,
     fail_search: Arc<AtomicBool>,
     search_calls: Arc<AtomicUsize>,
+    get_many_calls: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
 impl MockSource {
@@ -37,8 +39,10 @@ impl MockSource {
             search_results: Vec::new(),
             by_id: HashMap::new(),
             fail_matching: false,
+            fail_get_many: false,
             fail_search: Arc::new(AtomicBool::new(false)),
             search_calls: Arc::new(AtomicUsize::new(0)),
+            get_many_calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -48,6 +52,10 @@ impl MockSource {
 
     fn search_calls(&self) -> usize {
         self.search_calls.load(Ordering::SeqCst)
+    }
+
+    fn get_many_calls(&self) -> Vec<Vec<String>> {
+        self.get_many_calls.lock().unwrap().clone()
     }
 }
 
@@ -102,6 +110,10 @@ impl AddonSource for MockSource {
         ids: &[String],
         _flavor: GameFlavor,
     ) -> SourceResult<Vec<RemoteAddon>> {
+        self.get_many_calls.lock().unwrap().push(ids.to_vec());
+        if self.fail_get_many {
+            return Err(mock_error());
+        }
         Ok(ids
             .iter()
             .filter_map(|id| self.by_id.get(id).cloned())
@@ -583,6 +595,231 @@ fn relink_clears_an_unknown_installed_release_only_when_source_changes() {
     same.releases[0].version = "2.0".to_string();
     let linked = service.relink(&addon, &same, false);
     assert_eq!(linked.installed_release_id.as_deref(), Some("old"));
+}
+
+#[tokio::test]
+async fn check_updates_groups_ids_and_refreshes_channel_releases() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let mut seven = remote(
+        AddonSourceId::CurseForge,
+        "7",
+        "New Seven",
+        "New Author",
+        true,
+    );
+    seven.summary = Some("new summary".to_string());
+    seven.releases = vec![
+        AddonRelease {
+            id: "stable".to_string(),
+            version: "1.0".to_string(),
+            channel: ReleaseChannel::Stable,
+            released_at: Some("2026-01-01T00:00:00.000Z".to_string()),
+            ..Default::default()
+        },
+        AddonRelease {
+            id: "beta".to_string(),
+            version: "2.0".to_string(),
+            channel: ReleaseChannel::Beta,
+            released_at: Some("2026-02-01T00:00:00.000Z".to_string()),
+            ..Default::default()
+        },
+        AddonRelease {
+            id: "alpha".to_string(),
+            version: "3.0".to_string(),
+            channel: ReleaseChannel::Alpha,
+            released_at: Some("2026-03-01T00:00:00.000Z".to_string()),
+            ..Default::default()
+        },
+    ];
+    let eight = remote(AddonSourceId::CurseForge, "8", "Eight", "Author", true);
+    let hub = remote(AddonSourceId::WowUp, "99", "Hub", "Author", true);
+    let mut curseforge = MockSource::new(AddonSourceId::CurseForge);
+    curseforge.by_id.insert("7".to_string(), seven);
+    curseforge.by_id.insert("8".to_string(), eight);
+    let mut wowup = MockSource::new(AddonSourceId::WowUp);
+    wowup.by_id.insert("99".to_string(), hub);
+    let curseforge = Arc::new(curseforge);
+    let wowup = Arc::new(wowup);
+    let service = make_service(registry(vec![curseforge.clone(), wowup.clone()]), false);
+    let addons = vec![
+        InstalledAddon {
+            id: "a".to_string(),
+            name: "Old".to_string(),
+            source: Some(AddonSourceId::CurseForge),
+            external_id: Some("7".to_string()),
+            channel: ReleaseChannel::Beta,
+            ..Default::default()
+        },
+        InstalledAddon {
+            id: "b".to_string(),
+            name: "Old duplicate".to_string(),
+            source: Some(AddonSourceId::CurseForge),
+            external_id: Some("7".to_string()),
+            ..Default::default()
+        },
+        InstalledAddon {
+            id: "c".to_string(),
+            name: "Old eight".to_string(),
+            source: Some(AddonSourceId::CurseForge),
+            external_id: Some("8".to_string()),
+            ..Default::default()
+        },
+        InstalledAddon {
+            id: "d".to_string(),
+            name: "Old hub".to_string(),
+            source: Some(AddonSourceId::WowUp),
+            external_id: Some("99".to_string()),
+            ..Default::default()
+        },
+        InstalledAddon {
+            id: "local".to_string(),
+            name: "Local".to_string(),
+            ..Default::default()
+        },
+    ];
+
+    let result = service.check_updates(&inst, &addons).await;
+    assert!(result.warnings.is_empty());
+    assert_eq!(
+        curseforge.get_many_calls(),
+        vec![vec!["7".to_string(), "8".to_string()]]
+    );
+    assert_eq!(wowup.get_many_calls(), vec![vec!["99".to_string()]]);
+    let beta = result.addons.iter().find(|addon| addon.id == "a").unwrap();
+    assert_eq!(beta.name, "New Seven");
+    assert_eq!(beta.summary.as_deref(), Some("new summary"));
+    assert_eq!(beta.latest_release.as_ref().unwrap().id, "beta");
+    let stable = result.addons.iter().find(|addon| addon.id == "b").unwrap();
+    assert_eq!(stable.latest_release.as_ref().unwrap().id, "stable");
+    assert_eq!(
+        result
+            .addons
+            .iter()
+            .find(|addon| addon.id == "local")
+            .unwrap()
+            .name,
+        "Local"
+    );
+}
+
+#[tokio::test]
+async fn check_updates_contains_unavailable_and_failed_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let mut unavailable = MockSource::new(AddonSourceId::CurseForge);
+    unavailable.unavailable = Some("missing key".to_string());
+    let mut failing = MockSource::new(AddonSourceId::Wago);
+    failing.fail_get_many = true;
+    let hub_remote = remote(AddonSourceId::WowUp, "99", "Fresh", "Author", true);
+    let mut wowup = MockSource::new(AddonSourceId::WowUp);
+    wowup.by_id.insert("99".to_string(), hub_remote);
+    let service = make_service(
+        registry(vec![
+            Arc::new(unavailable),
+            Arc::new(failing),
+            Arc::new(wowup),
+        ]),
+        false,
+    );
+    let addons = vec![
+        InstalledAddon {
+            id: "cf".to_string(),
+            name: "CF".to_string(),
+            source: Some(AddonSourceId::CurseForge),
+            external_id: Some("7".to_string()),
+            ..Default::default()
+        },
+        InstalledAddon {
+            id: "wago".to_string(),
+            name: "Wago".to_string(),
+            source: Some(AddonSourceId::Wago),
+            external_id: Some("8".to_string()),
+            ..Default::default()
+        },
+        InstalledAddon {
+            id: "hub".to_string(),
+            name: "Hub".to_string(),
+            source: Some(AddonSourceId::WowUp),
+            external_id: Some("99".to_string()),
+            ..Default::default()
+        },
+    ];
+
+    let result = service.check_updates(&inst, &addons).await;
+    assert_eq!(result.warnings.len(), 2);
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("CurseForge"))
+    );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("Wago"))
+    );
+    assert_eq!(
+        result
+            .addons
+            .iter()
+            .find(|addon| addon.id == "hub")
+            .unwrap()
+            .name,
+        "Fresh"
+    );
+    assert_eq!(
+        result
+            .addons
+            .iter()
+            .find(|addon| addon.id == "cf")
+            .unwrap()
+            .name,
+        "CF"
+    );
+}
+
+#[test]
+fn mark_up_to_date_and_update_state_keep_model_rules() {
+    let service = make_service(registry(Vec::new()), false);
+    let target = InstalledAddon {
+        id: "a".to_string(),
+        name: "A".to_string(),
+        source: Some(AddonSourceId::Wago),
+        external_id: Some("abc".to_string()),
+        installed_release_id: Some("old".to_string()),
+        auto_update: false,
+        ..Default::default()
+    };
+    let other = InstalledAddon {
+        id: "b".to_string(),
+        name: "B".to_string(),
+        ..Default::default()
+    };
+    let release = AddonRelease {
+        id: "new".to_string(),
+        version: "2.0".to_string(),
+        download_url: "https://cdn.example.invalid/new.zip".to_string(),
+        ..Default::default()
+    };
+    let updated = service.mark_up_to_date(&[target.clone(), other], &target, &release);
+    assert_eq!(updated[0].latest_release.as_ref().unwrap().id, "new");
+    assert!(updated[1].latest_release.is_none());
+    assert!(!updated[0].auto_update);
+
+    let mut state = updated[0].clone();
+    assert!(state.has_update());
+    state.pinned = true;
+    assert!(state.newer_available());
+    assert!(!state.has_update());
+    state.pinned = false;
+    state.ignored = true;
+    assert!(!state.has_update());
+    state.ignored = false;
+    state.downloads_allowed = false;
+    assert!(state.update_needs_website());
+    assert!(!InstalledAddon::default().has_update());
 }
 
 #[test]
