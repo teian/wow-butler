@@ -39,7 +39,7 @@
 - [x] 4.5 Port WowUp Hub source: flavor mapping, featured/recent dedupe, search, batch, by-id, fingerprint match preferring matching flavor, details and releases; add tests.
 - [x] 4.6 Port TukUI source: 2-minute cache, patch compatibility per flavor, search/getById/getMany, directory/project-ID matching with sibling folders and `X-Tukui-ProjectFolders`, `v`-prefix version handling, direct downloads; add tests.
 - [x] 4.7 Port WoWInterface source: 15-minute file-list cache, compatibility mapping/retail default/no Forever, featured/search/getMany/details, X-WoWI-ID matching, CDN download URL; port `wowinterface_source_test`.
-- [ ] 4.8 Port GitHub source: repo/project-site parsing, optional token headers, releases (skip drafts, stable/prerelease per flavor asset selection), readme details, known-repo matching, installed release version/X-Flavor rules, no text catalog search; port `github_source_test`.
+- [x] 4.8 Port GitHub source: repo/project-site parsing, optional token headers, releases (skip drafts, stable/prerelease per flavor asset selection), readme details, known-repo matching, installed release version/X-Flavor rules, no text catalog search; port `github_source_test`.
 - [x] 4.9 Port description conversion (Markdown/HTML → paragraphs/features/screenshots/category/flavors with limits) and port `description_test`.
 - [ ] 4.10 Add recorded/sanitized JSON fixtures and mock HTTP request assertions for every source (headers, keys, query parameters, endpoints, retries).
 

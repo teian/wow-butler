@@ -56,3 +56,6 @@ app.*.map.json
 # Agent/tooling session dirs (not part of the app)
 .vibe/
 .codegraph/
+
+# Local developer credentials (never commit)
+/mise.local.toml

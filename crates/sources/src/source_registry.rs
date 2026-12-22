@@ -41,6 +41,12 @@ impl SourceRegistry {
         })
     }
 
+    /// Resolve the CurseForge key as user settings → runtime environment →
+    /// optional compile-time pipeline credential.
+    pub fn curseforge_api_key(settings: &AppSettings) -> Option<String> {
+        crate::credentials::curseforge_api_key(settings.curseforge_api_key.as_deref())
+    }
+
     pub fn get(&self, id: AddonSourceId) -> Option<&SharedSource> {
         self.sources.get(&id)
     }

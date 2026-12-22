@@ -6,7 +6,9 @@
 pub mod addon_source;
 pub mod api_client;
 mod cache;
+mod credentials;
 pub mod description;
+pub mod github_source;
 pub mod source_registry;
 pub mod tukui_source;
 pub mod wago_source;

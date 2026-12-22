@@ -8413,6 +8413,7 @@ name = "wow-butler-sources"
 version = "1.4.1"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "regex",
  "reqwest",

@@ -16,6 +16,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Optional compile-time CurseForge credential. Fork/PR builds without the
+  # secret simply use the runtime/settings key path instead.
+  CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
 
 jobs:
   check:
