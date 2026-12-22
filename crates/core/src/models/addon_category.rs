@@ -93,7 +93,15 @@ impl AddonCategory {
     pub fn aliases(self) -> &'static [&'static str] {
         match self {
             Self::ActionBars => &["action bars", "actionbars", "actionbar", "bars"],
-            Self::Auction => &["auction", "auktion", "auktionshaus", "economy", "wirtschaft", "gold", "ah"],
+            Self::Auction => &[
+                "auction",
+                "auktion",
+                "auktionshaus",
+                "economy",
+                "wirtschaft",
+                "gold",
+                "ah",
+            ],
             Self::Bags => &["bags", "bag", "inventory", "taschen", "inventar", "bank"],
             Self::BossMods => &["boss", "boss mods", "bossmods", "encounter", "encounters"],
             Self::Buffs => &["buffs", "debuffs", "aura", "auras", "auren"],
@@ -101,13 +109,35 @@ impl AddonCategory {
             Self::Classes => &["class", "klasse", "klassen", "rotation"],
             Self::Combat => &["combat", "kampf", "damage meter", "dps", "meter", "threat"],
             Self::Hud => &["hud", "huds"],
-            Self::Maps => &["map", "maps", "minimap", "karte", "weltkarte", "coords", "koordinaten"],
-            Self::Professions => &["professions", "profession", "berufe", "beruf", "crafting", "handwerk"],
+            Self::Maps => &[
+                "map",
+                "maps",
+                "minimap",
+                "karte",
+                "weltkarte",
+                "coords",
+                "koordinaten",
+            ],
+            Self::Professions => &[
+                "professions",
+                "profession",
+                "berufe",
+                "beruf",
+                "crafting",
+                "handwerk",
+            ],
             Self::Pvp => &["pvp", "arena", "battleground", "schlachtfeld"],
             Self::Quests => &["quest", "quests", "leveling", "leveln", "guide", "guides"],
             Self::RaidFrames => &["raid frames", "raidframes", "raid frame"],
             Self::Tooltip => &["tooltip", "tooltips"],
-            Self::UnitFrames => &["unit frames", "unitframes", "unit frame", "einheitenfenster", "nameplates", "nameplate"],
+            Self::UnitFrames => &[
+                "unit frames",
+                "unitframes",
+                "unit frame",
+                "einheitenfenster",
+                "nameplates",
+                "nameplate",
+            ],
         }
     }
 
@@ -117,9 +147,10 @@ impl AddonCategory {
         if q.is_empty() {
             return None;
         }
-        Self::VALUES.iter().copied().find(|c| {
-            c.label().to_lowercase() == q || c.aliases().contains(&q.as_str())
-        })
+        Self::VALUES
+            .iter()
+            .copied()
+            .find(|c| c.label().to_lowercase() == q || c.aliases().contains(&q.as_str()))
     }
 
     /// Keyword heuristic for sources without category metadata: does the
@@ -158,7 +189,10 @@ mod tests {
     #[test]
     fn parse_matches_label_and_alias() {
         assert_eq!(AddonCategory::parse("minimap"), Some(AddonCategory::Maps));
-        assert_eq!(AddonCategory::parse("Karte & Minimap"), Some(AddonCategory::Maps));
+        assert_eq!(
+            AddonCategory::parse("Karte & Minimap"),
+            Some(AddonCategory::Maps)
+        );
         assert_eq!(AddonCategory::parse("  bags "), Some(AddonCategory::Bags));
         assert_eq!(AddonCategory::parse("inventory"), Some(AddonCategory::Bags));
         assert_eq!(AddonCategory::parse("nonexistent"), None);

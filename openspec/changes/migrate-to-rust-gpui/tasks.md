@@ -20,8 +20,8 @@
 - [x] 2.6 Port directory mirror (`mirrorDirectorySync` semantics: copy changed/new, delete missing, exclude handling, preserve excluded files), WoW temp-file predicate, directory size and backup fingerprint (WTF MD5 content, AddOns size/mtime, SHA-1), with tests.
 - [x] 2.7 Port the dynamic `Limiter` with tests (limit bound, failing task frees slot, limit below one treated as one, dynamic limit change).
 - [x] 2.8 Port formatting helpers (German compact counts, dates `dd.MM.yyyy`, date-times, relative times, bytes, interface versions), `version_label`, external-addon prefixes, `AddonCategory` labels/CurseForge IDs/aliases/parse/keyword matching, and port their tests.
-- [ ] 2.9 Centralize exact German UI/activity/error strings and source error formatting; verify no secrets are logged.
-- [ ] 2.10 Implement storage (`Storage`) with `<data>/settings.json` and `<data>/addons/<installationId>.json`, 2-space JSON, per-path serialized async writes to `.tmp` + atomic rename, corrupt-file rename to `.corrupt`, and port `storage_test` concurrency/round-trip cases.
+- [x] 2.9 Centralize exact German UI/activity/error strings and source error formatting; verify no secrets are logged.
+- [x] 2.10 Implement storage (`Storage`) with `<data>/settings.json` and `<data>/addons/<installationId>.json`, 2-space JSON, per-path serialized async writes to `.tmp` + atomic rename, corrupt-file rename to `.corrupt`, and port `storage_test` concurrency/round-trip cases.
 
 ## 3. Game installations
 

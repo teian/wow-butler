@@ -10,6 +10,7 @@ pub mod fingerprint;
 pub mod format;
 pub mod limiter;
 pub mod models;
+pub mod strings;
 pub mod sync;
 pub mod toc;
 pub mod util;

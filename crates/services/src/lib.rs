@@ -5,3 +5,7 @@
 //! the ZIP/Git backup services. Depends on [`wow-butler-core`] and
 //! [`wow-butler-sources`] plus the I/O crates it uses; no GPUI, windows, tray
 //! or UI state.
+
+pub mod storage;
+
+pub use storage::{Storage, StorageError};

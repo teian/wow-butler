@@ -12,6 +12,7 @@ use std::time::Duration;
 use gpui_kit::*;
 
 use crate::theme::{Accents, FONT_SANS, ThemeMode, Tokens};
+use wow_butler_core::strings::ui;
 
 /// Shared multi-thread tokio runtime for background services (downloads,
 /// scans, backups). Tasks spawned on it report progress over channels that a
@@ -66,7 +67,7 @@ impl Root {
         };
         Self {
             theme_mode,
-            subtitle: "Meine Addons".into(),
+            subtitle: ui::DEFAULT_SUBTITLE.into(),
             icon_dark: Arc::new(Image::from_bytes(
                 ImageFormat::Png,
                 assets::ICON_DARK.to_vec(),
@@ -138,7 +139,7 @@ impl Root {
                             .font_weight(FontWeight::BOLD)
                             .text_color(gpui::rgb(0xFFE2E8F0))
                             .whitespace_nowrap()
-                            .child("WoW Butler"),
+                            .child(ui::APP_TITLE),
                     )
                     .child(
                         div()
@@ -258,8 +259,8 @@ impl Render for Root {
                     .gap(px(10.))
                     .text_size(px(13.))
                     .text_color(tokens.muted)
-                    .child("Inhalt (Prototyp)")
-                    .child(format!("Hintergrund-Task: {:.0}%", self.progress * 100.0))
+                    .child(ui::CONTENT_PLACEHOLDER)
+                    .child(ui::background_task_progress(f64::from(self.progress) * 100.0))
                     // Task 1.5 spike: native folder dialog via XDG portal.
                     .child(
                         div()
@@ -291,12 +292,12 @@ impl Render for Root {
                                 })
                                 .detach();
                             }))
-                            .child("Ordner wählen…"),
+                            .child(ui::PICK_FOLDER),
                     )
                     .child(
                         self.picked_folder
                             .clone()
-                            .map(|p| format!("Gewählt: {p}"))
+                            .map(|p| ui::picked_folder(&p))
                             .unwrap_or_default(),
                     ),
             )

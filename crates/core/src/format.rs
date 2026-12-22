@@ -44,12 +44,8 @@ pub fn format_count(n: Option<u64>) -> String {
     if n < 1_000_000 {
         return n.to_string();
     }
-    const MAGNITUDES: &[(f64, &str)] = &[
-        (1e6, "Mio."),
-        (1e9, "Mrd."),
-        (1e12, "Bio."),
-        (1e15, "Bio."),
-    ];
+    const MAGNITUDES: &[(f64, &str)] =
+        &[(1e6, "Mio."), (1e9, "Mrd."), (1e12, "Bio."), (1e15, "Bio.")];
     let mut idx = 0;
     for (i, (div, _)) in MAGNITUDES.iter().enumerate() {
         if (n as f64) >= *div {
