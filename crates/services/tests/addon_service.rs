@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use wow_butler_core::models::{
@@ -21,7 +22,8 @@ struct MockSource {
     search_results: Vec<RemoteAddon>,
     by_id: HashMap<String, RemoteAddon>,
     fail_matching: bool,
-    fail_search: bool,
+    fail_search: Arc<AtomicBool>,
+    search_calls: Arc<AtomicUsize>,
 }
 
 impl MockSource {
@@ -35,8 +37,17 @@ impl MockSource {
             search_results: Vec::new(),
             by_id: HashMap::new(),
             fail_matching: false,
-            fail_search: false,
+            fail_search: Arc::new(AtomicBool::new(false)),
+            search_calls: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    fn set_fail_search(&self, failed: bool) {
+        self.fail_search.store(failed, Ordering::SeqCst);
+    }
+
+    fn search_calls(&self) -> usize {
+        self.search_calls.load(Ordering::SeqCst)
     }
 }
 
@@ -70,7 +81,8 @@ impl AddonSource for MockSource {
     }
 
     async fn search(&self, _query: &str, _flavor: GameFlavor) -> SourceResult<Vec<RemoteAddon>> {
-        if self.fail_search {
+        self.search_calls.fetch_add(1, Ordering::SeqCst);
+        if self.fail_search.load(Ordering::SeqCst) {
             Err(mock_error())
         } else {
             Ok(self.search_results.clone())
@@ -427,6 +439,150 @@ async fn full_rematch_keeps_identity_and_preferences() {
     );
     assert_eq!(addon.alternatives.len(), 1);
     assert_eq!(addon.alternatives[0].key(), "wago:99");
+}
+
+#[tokio::test]
+async fn alternative_search_failure_clears_timestamp_and_next_search_retries() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let mut source = MockSource::new(AddonSourceId::Wago);
+    source.search_results = vec![remote(AddonSourceId::Wago, "99", "Foo", "Author", true)];
+    let source = Arc::new(source);
+    source.set_fail_search(true);
+    let service = make_service(registry(vec![source.clone()]), false);
+    let addon = InstalledAddon {
+        name: "Foo".to_string(),
+        author: Some("Author".to_string()),
+        source: Some(AddonSourceId::CurseForge),
+        external_id: Some("7".to_string()),
+        ..Default::default()
+    };
+    let mut warnings = Vec::new();
+
+    let failed = service
+        .with_alternatives(&inst, &addon, &mut warnings)
+        .await;
+    assert!(failed.alternatives_checked_at.is_none());
+    assert_eq!(warnings.len(), 1);
+
+    source.set_fail_search(false);
+    let succeeded = service
+        .with_alternatives(&inst, &failed, &mut warnings)
+        .await;
+    assert!(succeeded.alternatives_checked_at.is_some());
+    assert!(
+        succeeded
+            .alternatives
+            .iter()
+            .any(|alternative| alternative.key() == "wago:99")
+    );
+    assert_eq!(source.search_calls(), 2);
+    assert_eq!(warnings.len(), 1);
+}
+
+#[tokio::test]
+async fn downloadable_alternatives_follow_registry_priority() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    write_toc(&inst, "Foo", "");
+    let wago_remote = remote(AddonSourceId::Wago, "99", "Foo", "Author", true);
+    let wowup_remote = remote(AddonSourceId::WowUp, "100", "Foo", "Author", true);
+    let mut wago = MockSource::new(AddonSourceId::Wago);
+    wago.by_id.insert("99".to_string(), wago_remote.clone());
+    let mut wowup = MockSource::new(AddonSourceId::WowUp);
+    wowup.by_id.insert("100".to_string(), wowup_remote.clone());
+    let stored = InstalledAddon {
+        id: "website-id".to_string(),
+        name: "Foo".to_string(),
+        folders: vec!["Foo".to_string()],
+        source: Some(AddonSourceId::CurseForge),
+        external_id: Some("7".to_string()),
+        installed_version: Some("1.0".to_string()),
+        downloads_allowed: false,
+        alternatives: vec![
+            AddonAlternative::of(&wowup_remote),
+            AddonAlternative::of(&wago_remote),
+        ],
+        // A future timestamp is fresh, so this test isolates candidate order
+        // from the name-search path.
+        alternatives_checked_at: Some("2999-01-01T00:00:00.000".to_string()),
+        ..Default::default()
+    };
+    let service = make_service(
+        registry(vec![
+            Arc::new(MockSource::new(AddonSourceId::CurseForge)),
+            Arc::new(wago),
+            Arc::new(wowup),
+        ]),
+        true,
+    );
+
+    let result = service.sync(&inst, &[stored], false).await.unwrap();
+    assert_eq!(result.addons[0].source, Some(AddonSourceId::Wago));
+    assert_eq!(result.addons[0].external_id.as_deref(), Some("99"));
+}
+
+#[tokio::test]
+async fn alternative_searches_are_capped_at_ten_per_sync() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let mut stored = Vec::new();
+    for index in 0..11 {
+        let name = format!("Foo{index}");
+        write_toc(&inst, &name, "");
+        stored.push(InstalledAddon {
+            id: format!("id-{index}"),
+            name: name.clone(),
+            folders: vec![name],
+            source: Some(AddonSourceId::CurseForge),
+            external_id: Some(index.to_string()),
+            downloads_allowed: false,
+            ..Default::default()
+        });
+    }
+    let search_source = Arc::new(MockSource::new(AddonSourceId::Wago));
+    let service = make_service(
+        registry(vec![
+            Arc::new(MockSource::new(AddonSourceId::CurseForge)),
+            search_source.clone(),
+        ]),
+        true,
+    );
+
+    let result = service.sync(&inst, &stored, false).await.unwrap();
+    assert_eq!(result.addons.len(), 11);
+    assert_eq!(search_source.search_calls(), 10);
+}
+
+#[test]
+fn relink_clears_an_unknown_installed_release_only_when_source_changes() {
+    let service = make_service(registry(Vec::new()), false);
+    let addon = InstalledAddon {
+        id: "id".to_string(),
+        name: "Foo".to_string(),
+        folders: vec!["Foo".to_string()],
+        source: Some(AddonSourceId::CurseForge),
+        external_id: Some("7".to_string()),
+        installed_version: Some("1.0".to_string()),
+        installed_release_id: Some("old".to_string()),
+        ..Default::default()
+    };
+    let mut different = remote(AddonSourceId::Wago, "100", "Foo", "Author", true);
+    different.releases[0].version = "2.0".to_string();
+    let linked = service.relink(&addon, &different, false);
+    assert!(linked.installed_release_id.is_none());
+    assert_eq!(linked.latest_release.as_ref().unwrap().id, "100-release");
+    assert!(
+        linked
+            .alternatives
+            .iter()
+            .any(|alternative| alternative.key() == "curseforge:7")
+    );
+
+    let mut same = remote(AddonSourceId::CurseForge, "7", "Foo", "Author", true);
+    same.releases[0].version = "2.0".to_string();
+    let linked = service.relink(&addon, &same, false);
+    assert_eq!(linked.installed_release_id.as_deref(), Some("old"));
 }
 
 #[test]
