@@ -8,6 +8,7 @@ use chrono::{Local, NaiveDateTime};
 use gpui_kit::Rgba;
 use gpui_kit::assets::IconName;
 use tokio::sync::broadcast;
+use wow_butler_services::LogLevel as ServiceLogLevel;
 
 use crate::theme::Accents;
 
@@ -145,6 +146,15 @@ pub fn activity_color(level: ActivityLevel, accents: &Accents) -> Rgba {
     }
 }
 
+pub fn activity_level_from_service(level: ServiceLogLevel) -> ActivityLevel {
+    match level {
+        ServiceLogLevel::Info => ActivityLevel::Info,
+        ServiceLogLevel::Success => ActivityLevel::Success,
+        ServiceLogLevel::Warning => ActivityLevel::Warning,
+        ServiceLogLevel::Error => ActivityLevel::Error,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,6 +212,26 @@ mod tests {
         assert_eq!(warning.level, ActivityLevel::Warning);
         assert!(hidden.id < info.id && info.id < success.id && success.id < warning.id);
         assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn service_levels_map_one_to_one() {
+        assert_eq!(
+            activity_level_from_service(ServiceLogLevel::Info),
+            ActivityLevel::Info
+        );
+        assert_eq!(
+            activity_level_from_service(ServiceLogLevel::Success),
+            ActivityLevel::Success
+        );
+        assert_eq!(
+            activity_level_from_service(ServiceLogLevel::Warning),
+            ActivityLevel::Warning
+        );
+        assert_eq!(
+            activity_level_from_service(ServiceLogLevel::Error),
+            ActivityLevel::Error
+        );
     }
 
     #[test]

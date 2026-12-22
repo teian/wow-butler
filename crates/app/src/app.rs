@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use gpui_kit::component::{
     Sizable as _, WindowExt as _, button::ButtonVariant, label::Label, notification::Notification,
@@ -19,6 +20,7 @@ use crate::design::{
     Icon, IconName, apply_theme, assets, current as current_design, icon_button,
     progress_with_style, with_tooltip,
 };
+use crate::my_addons::{MyAddonsEvent, MyAddonsPage};
 use crate::runtime::{AppServices, AppState, AppView, InitError};
 use crate::shell::{
     installation_version, is_onboarding, queue_stage_style, queue_summary, shell_color,
@@ -27,7 +29,7 @@ use crate::shell::{
 use crate::theme::{Accents, FONT_MONO, FONT_SANS, ThemeMode, Tokens, fl};
 use wow_butler_core::format::format_date_time;
 use wow_butler_core::models::{AppSettings, AppThemeMode, WowInstallation};
-use wow_butler_core::strings::ui;
+use wow_butler_core::strings::{WEBSITE_ONLY_MESSAGE, ui};
 use wow_butler_services::{AddonsController, AddonsState, QueueItem, QueueStage};
 
 /// Shared multi-thread tokio runtime for background services (downloads,
@@ -35,7 +37,7 @@ use wow_butler_services::{AddonsController, AddonsState, QueueItem, QueueStage};
 /// GPUI foreground task forwards into entity updates.
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
-fn runtime() -> &'static tokio::runtime::Runtime {
+pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -56,8 +58,12 @@ pub struct Root {
     icon_dark: Arc<Image>,
     icon_light: Arc<Image>,
     controllers: HashMap<String, AddonsController>,
+    my_addons_page: Option<Entity<MyAddonsPage>>,
+    page_installation: Option<WowInstallation>,
+    _my_addons_subscription: Option<Subscription>,
     queue_expanded: bool,
     _activity_task: Option<Task<()>>,
+    _controller_update_task: Option<Task<()>>,
 }
 
 impl Root {
@@ -82,11 +88,16 @@ impl Root {
             icon_dark: assets::logo(true),
             icon_light: assets::logo(false),
             controllers: HashMap::new(),
+            my_addons_page: None,
+            page_installation: None,
+            _my_addons_subscription: None,
             queue_expanded: true,
             _activity_task: None,
+            _controller_update_task: None,
         };
         root.subscribe_activity(cx);
         root.ensure_controllers(cx);
+        root.subscribe_controller_updates(cx);
         let system_dark = is_system_dark(window);
         apply_theme(cx, root.theme_mode, system_dark);
         root
@@ -110,6 +121,24 @@ impl Root {
                         continue;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }));
+    }
+
+    /// Refresh mutable controller state at a throttled repaint rate. Log
+    /// delivery itself is synchronous through the services' attached LogSink.
+    fn subscribe_controller_updates(&mut self, cx: &mut Context<Self>) {
+        if self._controller_update_task.is_some() {
+            return;
+        }
+        self._controller_update_task = Some(cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                if weak.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
                 }
             }
         }));
@@ -228,7 +257,7 @@ impl Root {
         let loading = controller.clone();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
         runtime().spawn(async move {
-            loading.load().await;
+            loading.initial_load().await;
             let _ = tx.send(());
         });
         cx.spawn(async move |weak, cx| {
@@ -238,6 +267,81 @@ impl Root {
         })
         .detach();
         Some(controller)
+    }
+
+    fn sync_my_addons_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let installation = self.selected_installation();
+        if self.my_addons_page.is_some() && self.page_installation == installation {
+            return;
+        }
+        self.page_installation = installation.clone();
+        let (Some(installation), Some(controller), Some(services)) = (
+            installation,
+            self.selected_controller().cloned(),
+            self.services.clone(),
+        ) else {
+            return;
+        };
+        if let Some(page) = self.my_addons_page.clone() {
+            page.update(cx, |page, cx| {
+                page.set_installation(installation, controller, cx);
+            });
+            return;
+        }
+
+        let activity = self.activity.clone();
+        let api = services.api().clone();
+        let cache_dir = crate::paths::cache_dir();
+        let page = cx.new(|cx| {
+            MyAddonsPage::new(
+                window,
+                installation,
+                controller,
+                activity,
+                api,
+                cache_dir,
+                cx,
+            )
+        });
+        let subscription = cx.subscribe(&page, |root, _, event, cx| match event {
+            MyAddonsEvent::OpenAddon(id) => root.open_addon(id.clone(), cx),
+            MyAddonsEvent::OpenWebsite(addon) => root.open_website(addon, cx),
+        });
+        self.my_addons_page = Some(page);
+        self._my_addons_subscription = Some(subscription);
+    }
+
+    fn open_addon(&mut self, addon_id: String, cx: &mut Context<Self>) {
+        if let Some(services) = self.services.clone() {
+            services.update_state(|state| state.open_addon(addon_id));
+            self.state = services.state();
+        } else {
+            self.state.open_addon(addon_id);
+        }
+        cx.notify();
+    }
+
+    fn open_website(
+        &self,
+        addon: &wow_butler_core::models::InstalledAddon,
+        cx: &mut Context<Self>,
+    ) {
+        // Task 7.9 replaces this direct link with the watched-folder
+        // website-install dialog. Keep the row action functional meanwhile.
+        let Some(url) = addon
+            .website_url
+            .as_deref()
+            .filter(|url| !url.trim().is_empty())
+        else {
+            self.activity.warning(WEBSITE_ONLY_MESSAGE);
+            cx.notify();
+            return;
+        };
+        if let Err(error) = crate::platform::open_url(url) {
+            self.activity
+                .error(format!("Website konnte nicht geöffnet werden: {error}"));
+        }
+        cx.notify();
     }
 
     fn complete_initialization(
@@ -254,6 +358,7 @@ impl Root {
                 self.services = Some(services);
                 self.initial_error = None;
                 self.ensure_controllers(cx);
+                self.subscribe_controller_updates(cx);
             }
             Some(Err(error)) => {
                 let message = format!("Initialisierung fehlgeschlagen: {error}");
@@ -542,7 +647,18 @@ impl Root {
             )
     }
 
-    fn render_content(&self, tokens: &Tokens) -> impl IntoElement {
+    fn render_content(&self, tokens: &Tokens) -> AnyElement {
+        if self.state.view == AppView::Installed {
+            if let Some(page) = &self.my_addons_page {
+                return div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .child(page.clone())
+                    .into_any_element();
+            }
+        }
         div()
             .flex_1()
             .flex()
@@ -563,6 +679,7 @@ impl Root {
                     .text_color(tokens.muted)
                     .child(ui::CONTENT_PLACEHOLDER),
             )
+            .into_any_element()
     }
 
     fn render_shell(
@@ -1319,6 +1436,7 @@ fn window_button(
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_state();
+        self.sync_my_addons_page(window, cx);
         let system_dark = is_system_dark(window);
         let is_dark = self.is_dark(system_dark);
         let tokens = Tokens::for_mode(self.theme_mode, system_dark);

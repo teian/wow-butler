@@ -511,9 +511,16 @@ async fn controller_marks_failed_reinstall_and_clears_finished_queue() {
     source.by_id.insert("bad".to_string(), remote.clone());
     let addon_service = service(registry(Arc::new(source)));
     let storage = Storage::new(temp.path().join("data"));
+    let sink_entries = Arc::new(Mutex::new(Vec::new()));
+    let sink = sink_entries.clone();
     let controller = AddonsController::new(inst.clone(), addon_service, storage, || {
         AppSettings::default()
-    });
+    })
+    .with_log_sink(Arc::new(move |level, message, toast| {
+        sink.lock()
+            .unwrap()
+            .push((level, message.to_string(), toast));
+    }));
     let mut addon = target(&remote);
     addon.installed_release_id = Some(remote.releases[0].id.clone());
     controller.set_addons(vec![addon.clone()]);
@@ -531,6 +538,12 @@ async fn controller_marks_failed_reinstall_and_clears_finished_queue() {
             .iter()
             .any(|entry| entry.level == LogLevel::Error)
     );
+    let sink_entries = sink_entries.lock().unwrap();
+    assert_eq!(sink_entries.len(), 1);
+    assert_eq!(sink_entries[0].0, LogLevel::Error);
+    assert!(sink_entries[0].2);
+    assert_eq!(sink_entries[0].1, controller.logs()[0].message);
+    drop(sink_entries);
     controller.clear_queue();
     assert!(controller.state().queue.is_empty());
 }

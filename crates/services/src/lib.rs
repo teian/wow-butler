@@ -29,7 +29,7 @@ pub use addon_service::{
     AddonError, AddonService, AddonsResult, PreparedInstall, ProgressCallback, UpdatePlan,
 };
 pub use addons_controller::{
-    AddonsController, AddonsState, LogEntry, LogLevel, QueueItem, QueueStage,
+    AddonsController, AddonsState, LogEntry, LogLevel, LogSink, QueueItem, QueueStage,
 };
 pub use async_limiter::AsyncLimiter;
 pub use backup_controller::{BackupController, BackupLogEntry, BackupState};

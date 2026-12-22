@@ -124,6 +124,13 @@ async fn zip_run_persists_last_run_logs_toast_and_invalidates() {
     let settings = settings(&inst, &root, &temp.path().join("repo"));
     let storage = Storage::new(temp.path().join("data"));
     let (controller, _) = backup_controller(&inst, &storage, &settings);
+    let sink_entries = Arc::new(Mutex::new(Vec::new()));
+    let sink = sink_entries.clone();
+    let controller = controller.with_log_sink(Arc::new(move |level, message, toast| {
+        sink.lock()
+            .unwrap()
+            .push((level, message.to_string(), toast));
+    }));
 
     controller.run_zip(None, false).await;
 
@@ -155,6 +162,12 @@ async fn zip_run_persists_last_run_logs_toast_and_invalidates() {
             .any(|entry| entry.level == LogLevel::Info && !entry.toast)
     );
     assert_eq!(service.list(&root, &inst).await.unwrap().len(), 1);
+    let sink_entries = sink_entries.lock().unwrap();
+    assert_eq!(sink_entries.len(), 2);
+    assert_eq!(sink_entries[0].0, LogLevel::Success);
+    assert!(sink_entries[0].2);
+    assert_eq!(sink_entries[1].0, LogLevel::Info);
+    assert!(!sink_entries[1].2);
 }
 
 #[tokio::test]

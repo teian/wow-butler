@@ -115,7 +115,7 @@ verification required before it counts as at parity.
 - [x] Main window + custom title bar — manual: task 1.3 (screenshot)
 - [~] Navigation/sidebar/status bar/queue — auto: task 7.3 presentation tests and isolated shell/queue render smoke; manual interaction and page-by-page parity: task 7.17
 - [~] Activity log + toasts + Protokoll dialog — auto: task 7.4 model tests and isolated error-toast/dialog smoke; manual parity: task 7.17
-- [ ] My Addons page — manual: task 7.5
+- [~] My Addons page — auto: task 7.5 model tests and isolated page render; manual interaction and parity: task 7.17
 - [ ] System tray + close-to-tray — manual: tasks 1.4, 7.13
 - [ ] Background scheduler — auto: task 6.7 (time-injected)
 - [ ] Native dialogs + external links — manual: tasks 1.5, 7.14
@@ -134,9 +134,16 @@ Task 7.3 notes:
 
 Task 7.4 notes:
 - Initialization/settings errors use the shared activity log and have isolated
-  toast/dialog smoke coverage. Addon/backup controller log vectors still need an
-  app-side bridge when pages are connected in task 7.5, including preservation
-  of `toast: false`; do not claim controller logging parity before that wiring.
+  toast/dialog smoke coverage. Addon/backup controller logs are bridged by the
+  `LogSink` added in task 7.5, including `toast: false`; see the notes below.
+
+Task 7.5 notes:
+- Cached addon/backup controllers now attach one `LogSink` each, delivering
+  background entries immediately to the shared activity log with their toast
+  flag. A separate 200 ms refresh keeps mutable controller state/progress visible.
+- The Website row action currently opens the addon webpage. The complete
+  watched-folder website-install dialog remains task 7.9; this intermediate
+  behavior is not yet Flutter parity.
 
 ### build-packaging
 - [x] Cargo build + pinned toolchain + `Cargo.lock` — auto: task 1.1

@@ -907,7 +907,7 @@ pub fn notice(
                             .child(title),
                     )
                 })
-                .child(message),
+                .child(div().flex_1().min_w_0().whitespace_normal().child(message)),
         )
         .when_some(action, |this, action| this.child(action))
         .into_any_element()

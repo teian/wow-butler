@@ -10,6 +10,7 @@ extern crate gpui_kit as gpui;
 pub mod activity;
 mod app;
 pub mod design;
+pub mod my_addons;
 pub mod paths;
 pub mod platform;
 pub mod runtime;

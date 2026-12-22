@@ -7,11 +7,11 @@ use std::sync::{Arc, Mutex};
 use wow_butler_core::models::{AppSettings, AppThemeMode, WowInstallation};
 use wow_butler_services::{
     AddonService, AddonsController, BackupController, InstallationDetector, InstallationError,
-    InstallationManager, Scheduler, Storage, StorageError,
+    InstallationManager, LogSink, Scheduler, Storage, StorageError,
 };
 use wow_butler_sources::{ApiClient, SourceRegistry, SourceRegistryError};
 
-use crate::activity::ActivityLog;
+use crate::activity::{ActivityLog, activity_level_from_service};
 
 #[derive(Debug, thiserror::Error)]
 pub enum InitError {
@@ -90,6 +90,12 @@ impl AppState {
         self.detail_id = None;
     }
 
+    /// Open a local addon detail page and remember its addon id for the subtitle.
+    pub fn open_addon(&mut self, addon_id: String) {
+        self.view = AppView::Detail;
+        self.detail_id = Some(addon_id);
+    }
+
     /// Select an installation and leave local addon detail on installation
     /// switch, matching the Flutter sidebar behavior.
     pub fn select_installation(&mut self, installation_id: String) {
@@ -112,6 +118,7 @@ pub struct AppServices {
     activity: ActivityLog,
     state: Arc<Mutex<AppState>>,
     controllers: Arc<Mutex<HashMap<String, AddonsController>>>,
+    backup: Arc<Mutex<Option<BackupController>>>,
 }
 
 impl AppServices {
@@ -169,6 +176,7 @@ impl AppServices {
             activity,
             state: Arc::new(Mutex::new(state)),
             controllers: Arc::new(Mutex::new(HashMap::new())),
+            backup: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -229,6 +237,13 @@ impl AppServices {
         Ok(())
     }
 
+    fn log_sink(&self) -> LogSink {
+        let activity = self.activity.clone();
+        Arc::new(move |level, message, toast| {
+            activity.push(activity_level_from_service(level), message, toast);
+        })
+    }
+
     pub fn addons_controller(&self, inst: &WowInstallation) -> AddonsController {
         let mut controllers = self.controllers.lock().unwrap();
         controllers
@@ -241,17 +256,24 @@ impl AppServices {
                     self.storage.clone(),
                     move || settings.lock().unwrap().clone(),
                 )
+                .with_log_sink(self.log_sink())
             })
             .clone()
     }
 
     pub fn backup_controller(&self) -> BackupController {
-        let services = self.clone();
-        BackupController::from_shared_settings(
-            self.storage.clone(),
-            self.settings.clone(),
-            move |inst| services.addons_controller(inst),
-        )
+        let mut backup = self.backup.lock().unwrap();
+        backup
+            .get_or_insert_with(|| {
+                let services = self.clone();
+                BackupController::from_shared_settings(
+                    self.storage.clone(),
+                    self.settings.clone(),
+                    move |inst| services.addons_controller(inst),
+                )
+                .with_log_sink(self.log_sink())
+            })
+            .clone()
     }
 
     pub fn scheduler(&self, backup: BackupController) -> Scheduler {
@@ -273,6 +295,7 @@ fn registry(api: &ApiClient, settings: &AppSettings) -> SourceRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::activity::ActivityLevel;
     use wow_butler_core::models::{GameFlavor, InstalledAddon, WowClientType};
     use wow_butler_services::DetectorPlatform;
 
@@ -334,7 +357,9 @@ mod tests {
             ..Default::default()
         };
         let mut state = AppState::with_start_view(settings, Some("detail"));
-        state.detail_id = Some("addon".to_string());
+        state.open_addon("addon".to_string());
+        assert_eq!(state.view, AppView::Detail);
+        assert_eq!(state.detail_id.as_deref(), Some("addon"));
         state.select_installation("b".to_string());
         assert_eq!(state.selected_installation_id.as_deref(), Some("b"));
         assert_eq!(
@@ -351,7 +376,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let direct = temp.path().join("direct/_retail_");
         let linked = temp.path().join("linked/_retail_");
-        std::fs::create_dir_all(&direct).unwrap();
+        std::fs::create_dir_all(direct.join("Interface/AddOns")).unwrap();
+        std::fs::create_dir_all(direct.join("WTF")).unwrap();
         std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&direct, &linked).unwrap();
         let storage = Storage::new(temp.path().join("data"));
@@ -387,6 +413,21 @@ mod tests {
         let second = services.addons_controller(&installation);
         assert_eq!(second.state().addons[0].id, "shared");
 
+        let mut receiver = activity.subscribe();
+        first
+            .uninstall_many(&[InstalledAddon {
+                id: "missing".to_string(),
+                name: "Missing".to_string(),
+                folders: vec!["Missing".to_string()],
+                ..Default::default()
+            }])
+            .await;
+        let event = receiver.recv().await.unwrap();
+        assert_eq!(event.message, "Missing deinstalliert");
+        assert_eq!(event.level, ActivityLevel::Info);
+        assert!(event.toast);
+        assert_eq!(activity.entries()[0].message, "Missing deinstalliert");
+
         services
             .update_settings(|settings| settings.theme_mode = AppThemeMode::Dark)
             .await
@@ -396,6 +437,16 @@ mod tests {
         assert_eq!(services.state().theme_mode, AppThemeMode::Dark);
         services.update_state(|state| state.go(AppView::Backups));
         assert_eq!(services.state().view, AppView::Backups);
+        services.update_state(|state| state.go(AppView::Installed));
+        let first_backup = services.backup_controller();
+        first_backup.run_zip(None, false).await;
+        let second_backup = services.backup_controller();
+        assert_eq!(second_backup.zip_list_version(), 1);
+        services
+            .update_settings(|settings| settings.installations.clear())
+            .await
+            .unwrap();
+        assert_eq!(services.state().view, AppView::Onboarding);
         services.record_error("initialization failed");
         assert_eq!(services.activity().error_count(), 1);
         assert_eq!(activity.error_count(), 1);

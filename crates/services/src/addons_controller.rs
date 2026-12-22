@@ -52,10 +52,16 @@ pub enum LogLevel {
     Error,
 }
 
+/// Application-independent log destination. The app adapter maps levels and
+/// forwards entries to its UI activity log without services depending on GPUI.
+pub type LogSink = Arc<dyn Fn(LogLevel, &str, bool) + Send + Sync + 'static>;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogEntry {
     pub level: LogLevel,
     pub message: String,
+    /// Whether the desktop should also show this entry as a toast.
+    pub toast: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +150,7 @@ pub struct AddonsController {
     serial: Arc<tokio::sync::Mutex<()>>,
     backup_hook: Option<BackupHook>,
     logs: Arc<Mutex<Vec<LogEntry>>>,
+    log_sink: Option<LogSink>,
 }
 
 impl AddonsController {
@@ -169,6 +176,7 @@ impl AddonsController {
             serial: Arc::new(tokio::sync::Mutex::new(())),
             backup_hook: None,
             logs: Arc::new(Mutex::new(Vec::new())),
+            log_sink: None,
         }
     }
 
@@ -183,6 +191,13 @@ impl AddonsController {
         self.backup_hook = Some(Arc::new(move |installation, addons| {
             Box::pin(hook(installation, addons))
         }));
+        self
+    }
+
+    /// Attach one application log destination. Clones share the sink, and the
+    /// composition root attaches it only when constructing the cached controller.
+    pub fn with_log_sink(mut self, sink: LogSink) -> Self {
+        self.log_sink = Some(sink);
         self
     }
 
@@ -207,7 +222,18 @@ impl AddonsController {
     }
 
     fn log(&self, level: LogLevel, message: String) {
-        self.logs.lock().unwrap().push(LogEntry { level, message });
+        self.log_with_toast(level, message, true);
+    }
+
+    fn log_with_toast(&self, level: LogLevel, message: String, toast: bool) {
+        self.logs.lock().unwrap().push(LogEntry {
+            level,
+            message: message.clone(),
+            toast,
+        });
+        if let Some(sink) = &self.log_sink {
+            sink(level, &message, toast);
+        }
     }
 
     fn set_queue_stage(
@@ -279,7 +305,7 @@ impl AddonsController {
                     );
                 }
                 for warning in warnings {
-                    self.log(LogLevel::Warning, warning);
+                    self.log_with_toast(LogLevel::Warning, warning, false);
                 }
             }
             Err(error) => self.log(
@@ -637,7 +663,7 @@ impl AddonsController {
             let warnings = result.warnings.clone();
             self.commit(result.addons).await?;
             for warning in warnings {
-                self.log(LogLevel::Warning, warning);
+                self.log_with_toast(LogLevel::Warning, warning, false);
             }
             Ok(())
         }
@@ -830,9 +856,9 @@ impl AddonsController {
             .service
             .with_alternatives(&self.installation, addon, &mut warnings)
             .await;
-        for warning in warnings {
-            self.log(LogLevel::Warning, warning);
-        }
+        // Flutter calls withAlternatives without a warnings list here, so these
+        // source warnings are intentionally not copied into the activity log.
+        let _ = warnings;
         let count = found.alternatives.len();
         let ids = HashSet::from([addon.id.clone()]);
         if self

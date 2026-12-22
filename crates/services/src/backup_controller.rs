@@ -10,7 +10,7 @@ use wow_butler_core::datetime::format_flutter;
 use wow_butler_core::models::{AppSettings, InstalledAddon, WowInstallation};
 use wow_butler_core::sync::BackupScope;
 
-use crate::addons_controller::{AddonsController, LogLevel};
+use crate::addons_controller::{AddonsController, LogLevel, LogSink};
 use crate::git_backup::{GitBackupService, GitCommit};
 use crate::storage::{Storage, StorageError};
 use crate::zip_backup::{ZipBackup, ZipBackupService};
@@ -47,6 +47,7 @@ pub struct BackupController {
     git: GitBackupService,
     state: Arc<Mutex<BackupState>>,
     logs: Arc<Mutex<Vec<BackupLogEntry>>>,
+    log_sink: Option<LogSink>,
     zip_list_version: Arc<AtomicU64>,
     git_history_version: Arc<AtomicU64>,
     clock: Arc<dyn Fn() -> NaiveDateTime + Send + Sync + 'static>,
@@ -77,6 +78,7 @@ impl BackupController {
             git: GitBackupService,
             state: Arc::new(Mutex::new(BackupState::default())),
             logs: Arc::new(Mutex::new(Vec::new())),
+            log_sink: None,
             zip_list_version: Arc::new(AtomicU64::new(0)),
             git_history_version: Arc::new(AtomicU64::new(0)),
             clock: Arc::new(|| Local::now().naive_local()),
@@ -85,6 +87,13 @@ impl BackupController {
 
     pub fn with_clock(mut self, clock: impl Fn() -> NaiveDateTime + Send + Sync + 'static) -> Self {
         self.clock = Arc::new(clock);
+        self
+    }
+
+    /// Attach one application log destination while retaining the service-local
+    /// log used by headless tests.
+    pub fn with_log_sink(mut self, sink: LogSink) -> Self {
+        self.log_sink = Some(sink);
         self
     }
 
@@ -128,9 +137,12 @@ impl BackupController {
     fn log(&self, level: LogLevel, message: String, toast: bool) {
         self.logs.lock().unwrap().push(BackupLogEntry {
             level,
-            message,
+            message: message.clone(),
             toast,
         });
+        if let Some(sink) = &self.log_sink {
+            sink(level, &message, toast);
+        }
     }
 
     fn zip_root(&self) -> PathBuf {
