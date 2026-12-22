@@ -1,0 +1,279 @@
+//! ZIP snapshots — ported from `lib/services/backup/zip_backup_service.dart`.
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use chrono::{Local, NaiveDateTime};
+use serde_json::json;
+use walkdir::WalkDir;
+use wow_butler_core::models::{InstalledAddon, WowInstallation};
+use wow_butler_core::sync::{backup_fingerprint_sync, is_wow_temp_file};
+
+pub use wow_butler_core::sync::BackupScope;
+
+pub const MANIFEST_NAME: &str = "wow-butler-addons.json";
+
+#[derive(Debug, thiserror::Error)]
+pub enum ZipBackupError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Zip(#[from] zip::result::ZipError),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error("Sicherungsaufgabe fehlgeschlagen: {0}")]
+    Task(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct ZipBackup {
+    pub path: PathBuf,
+    pub created_at: NaiveDateTime,
+    pub size_bytes: u64,
+}
+
+impl ZipBackup {
+    pub fn file_name(&self) -> String {
+        self.path
+            .file_name()
+            .unwrap_or(self.path.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ZipBackupService;
+
+impl ZipBackupService {
+    /// Create a ZIP and its manifest, returning the completed archive.
+    pub async fn create(
+        &self,
+        backup_root: &Path,
+        inst: &WowInstallation,
+        addons: &[InstalledAddon],
+        scope: BackupScope,
+        suffix: Option<&str>,
+        fingerprint: Option<String>,
+    ) -> Result<ZipBackup, ZipBackupError> {
+        let fingerprint = match fingerprint {
+            Some(fingerprint) => fingerprint,
+            None => fingerprint_async(inst, scope).await?,
+        };
+        let directory = self.dir_for(backup_root, inst).await?;
+        tokio::fs::create_dir_all(&directory).await?;
+        let suffix = suffix
+            .map(|suffix| format!("_{suffix}"))
+            .unwrap_or_default();
+        let name = format!("{}{suffix}.zip", Local::now().format("%Y-%m-%d_%H-%M-%S"));
+        let zip_path = directory.join(name);
+        let manifest = serde_json::to_string(&json!({
+            "installation": inst,
+            "createdAt": format_flutter(Local::now().naive_local()),
+            "scope": {"addons": scope.addons, "wtf": scope.wtf},
+            "fingerprint": fingerprint,
+            "addons": addons,
+        }))?;
+        let client_path = inst.client_path_buf();
+        let task_path = zip_path.clone();
+        let task_manifest = manifest.clone();
+        tokio::task::spawn_blocking(move || {
+            create_zip_sync(&task_path, &client_path, scope, &task_manifest)
+        })
+        .await
+        .map_err(|error| ZipBackupError::Task(error.to_string()))??;
+        let size_bytes = tokio::fs::metadata(&zip_path).await?.len();
+        Ok(ZipBackup {
+            path: zip_path,
+            created_at: Local::now().naive_local(),
+            size_bytes,
+        })
+    }
+
+    /// List current and unmerged legacy archives, newest first.
+    pub async fn list(
+        &self,
+        backup_root: &Path,
+        inst: &WowInstallation,
+    ) -> Result<Vec<ZipBackup>, ZipBackupError> {
+        let mut directories = vec![self.dir_for(backup_root, inst).await?];
+        if tokio::fs::metadata(backup_root).await.is_ok() {
+            let mut entries = tokio::fs::read_dir(backup_root).await?;
+            while let Some(entry) = entries.next_entry().await? {
+                if !entry.file_type().await?.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if inst.is_legacy_slug(&name) {
+                    directories.push(entry.path());
+                }
+            }
+        }
+
+        let mut backups = Vec::new();
+        for directory in directories {
+            if tokio::fs::metadata(&directory).await.is_err() {
+                continue;
+            }
+            let mut entries = tokio::fs::read_dir(&directory).await?;
+            while let Some(entry) = entries.next_entry().await? {
+                let path = entry.path();
+                if !path
+                    .extension()
+                    .map(|extension| extension.to_string_lossy().eq_ignore_ascii_case("zip"))
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                let metadata = match tokio::fs::metadata(&path).await {
+                    Ok(metadata) if metadata.is_file() => metadata,
+                    _ => continue,
+                };
+                let created_at = created_at(&path, &metadata);
+                backups.push(ZipBackup {
+                    path,
+                    created_at,
+                    size_bytes: metadata.len(),
+                });
+            }
+        }
+        backups.sort_by_key(|backup| std::cmp::Reverse(backup.created_at));
+        Ok(backups)
+    }
+
+    /// Return the current slug directory, adopting legacy folders when possible.
+    async fn dir_for(
+        &self,
+        backup_root: &Path,
+        inst: &WowInstallation,
+    ) -> Result<PathBuf, ZipBackupError> {
+        let directory = backup_root.join(inst.slug());
+        if tokio::fs::metadata(backup_root).await.is_err() {
+            return Ok(directory);
+        }
+        let mut entries = tokio::fs::read_dir(backup_root).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            if !entry.file_type().await?.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !inst.is_legacy_slug(&name) {
+                continue;
+            }
+            let old = entry.path();
+            let moved: Result<(), std::io::Error> = async {
+                tokio::fs::create_dir_all(&directory).await?;
+                let mut old_entries = tokio::fs::read_dir(&old).await?;
+                while let Some(old_entry) = old_entries.next_entry().await? {
+                    let target = directory.join(old_entry.file_name());
+                    if tokio::fs::metadata(&target).await.is_ok() {
+                        continue;
+                    }
+                    tokio::fs::rename(old_entry.path(), target).await?;
+                }
+                let mut remaining = tokio::fs::read_dir(&old).await?;
+                if remaining.next_entry().await?.is_none() {
+                    tokio::fs::remove_dir(&old).await?;
+                }
+                Ok(())
+            }
+            .await;
+            // Read-only or otherwise unmergeable folders simply stay in place.
+            let _ = moved;
+        }
+        Ok(directory)
+    }
+}
+
+async fn fingerprint_async(
+    inst: &WowInstallation,
+    scope: BackupScope,
+) -> Result<String, ZipBackupError> {
+    let client_path = inst.client_path_buf();
+    tokio::task::spawn_blocking(move || backup_fingerprint_sync(&client_path, scope))
+        .await
+        .map_err(|error| ZipBackupError::Task(error.to_string()))
+}
+
+fn create_zip_sync(
+    zip_path: &Path,
+    client_path: &Path,
+    scope: BackupScope,
+    manifest: &str,
+) -> Result<(), ZipBackupError> {
+    let temporary = append_suffix(zip_path, "partial");
+    let result = (|| {
+        let file = std::fs::File::create(&temporary)?;
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        for relative in [("Interface/AddOns", scope.addons), ("WTF", scope.wtf)] {
+            if !relative.1 {
+                continue;
+            }
+            let root = client_path.join(relative.0);
+            if !root.exists() {
+                continue;
+            }
+            for entry in WalkDir::new(&root).follow_links(true) {
+                let entry = entry.map_err(|error| std::io::Error::other(error.to_string()))?;
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let relative_path = entry
+                    .path()
+                    .strip_prefix(client_path)
+                    .map_err(|error| std::io::Error::other(error.to_string()))?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if is_wow_temp_file(&relative_path) {
+                    continue;
+                }
+                writer.start_file(relative_path, options)?;
+                let mut input = std::fs::File::open(entry.path())?;
+                std::io::copy(&mut input, &mut writer)?;
+            }
+        }
+        writer.start_file(MANIFEST_NAME, options)?;
+        std::io::Write::write_all(&mut writer, manifest.as_bytes())?;
+        writer.finish()?;
+        std::fs::rename(&temporary, zip_path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn created_at(path: &Path, metadata: &std::fs::Metadata) -> NaiveDateTime {
+    let base = path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    if base.len() >= 19
+        && let Some(prefix) = base.get(..19)
+        && let Ok(created) = NaiveDateTime::parse_from_str(prefix, "%Y-%m-%d_%H-%M-%S")
+    {
+        return created;
+    }
+    metadata
+        .modified()
+        .map(system_time_naive)
+        .unwrap_or_else(|_| Local::now().naive_local())
+}
+
+fn system_time_naive(time: SystemTime) -> NaiveDateTime {
+    chrono::DateTime::<Local>::from(time).naive_local()
+}
+
+fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut value = path.as_os_str().to_os_string();
+    value.push(".");
+    value.push(suffix);
+    PathBuf::from(value)
+}
+
+fn format_flutter(date: NaiveDateTime) -> String {
+    wow_butler_core::datetime::format_flutter(date, false)
+}

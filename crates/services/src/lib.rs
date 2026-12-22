@@ -19,6 +19,7 @@ pub mod installation_detector;
 pub mod installation_settings;
 pub mod storage;
 pub mod website_install;
+pub mod zip_backup;
 
 pub use addon_scanner::{scan_addon_folders, scan_addon_folders_sync, scan_folder_sync};
 pub use addon_service::{
@@ -33,3 +34,4 @@ pub use installation_detector::{DetectorPlatform, InstallationDetector};
 pub use installation_settings::{InstallationError, InstallationManager};
 pub use storage::{Storage, StorageError};
 pub use website_install::{WebsiteInstallFlow, WebsitePhase, WebsiteSnapshot};
+pub use zip_backup::{ZipBackup, ZipBackupError, ZipBackupService};
