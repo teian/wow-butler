@@ -116,6 +116,7 @@ verification required before it counts as at parity.
 - [~] Navigation/sidebar/status bar/queue — auto: task 7.3 presentation tests and isolated shell/queue render smoke; manual interaction and page-by-page parity: task 7.17
 - [~] Activity log + toasts + Protokoll dialog — auto: task 7.4 model tests and isolated error-toast/dialog smoke; manual parity: task 7.17
 - [~] My Addons page — auto: task 7.5 model tests and isolated page render; manual interaction and parity: task 7.17
+- [~] Addon detail page — auto: task 7.6 model/media tests; manual interaction and parity: task 7.17
 - [ ] System tray + close-to-tray — manual: tasks 1.4, 7.13
 - [ ] Background scheduler — auto: task 6.7 (time-injected)
 - [ ] Native dialogs + external links — manual: tasks 1.5, 7.14
@@ -144,6 +145,23 @@ Task 7.5 notes:
 - The Website row action currently opens the addon webpage. The complete
   watched-folder website-install dialog remains task 7.9; this intermediate
   behavior is not yet Flutter parity.
+
+Task 7.6 notes:
+- Detail remote data is page-local and lazy like Flutter's auto-dispose
+  providers. Addon identity changes reset the tab; source-key changes preserve
+  it and reload remote data. Generation guards drop stale completions.
+- The task's “notes” wording maps to Flutter's description/`fallbackSummary`
+  behavior. Flutter 1.4.1 has no separate notes model or section, so the Rust
+  page deliberately does not invent a duplicate notes section.
+- Screenshots reuse the partial-download-safe image cache. The gallery includes
+  wrapping arrows, counter, thumbnail strip and a zoom/pan lightbox. Lightbox
+  and assign-source overlays are presented by Root so their barrier covers the
+  whole window like Flutter's `showDialog`.
+- The assign-source dialog keeps Flutter's 350 ms debounce, immediate submit,
+  parallel active-source searches, ten-results-per-source limit and key dedupe.
+- The detail Website action is a trigger only and currently opens the webpage.
+  The complete watched-folder website-install dialog remains task 7.9; this is
+  intermediate behavior, not yet Flutter parity.
 
 ### build-packaging
 - [x] Cargo build + pinned toolchain + `Cargo.lock` — auto: task 1.1

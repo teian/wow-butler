@@ -16,6 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::activity::{ActivityEntry, ActivityLog, ActivityToast, activity_color, activity_icon};
+use crate::addon_detail::{AddonDetailEvent, AddonDetailPage};
 use crate::design::{
     Icon, IconName, apply_theme, assets, current as current_design, icon_button,
     progress_with_style, with_tooltip,
@@ -61,6 +62,11 @@ pub struct Root {
     my_addons_page: Option<Entity<MyAddonsPage>>,
     page_installation: Option<WowInstallation>,
     _my_addons_subscription: Option<Subscription>,
+    detail_page: Option<Entity<AddonDetailPage>>,
+    detail_installation_id: Option<String>,
+    detail_addon_id: Option<String>,
+    detail_remote_key: Option<String>,
+    _detail_subscription: Option<Subscription>,
     queue_expanded: bool,
     _activity_task: Option<Task<()>>,
     _controller_update_task: Option<Task<()>>,
@@ -91,6 +97,11 @@ impl Root {
             my_addons_page: None,
             page_installation: None,
             _my_addons_subscription: None,
+            detail_page: None,
+            detail_installation_id: None,
+            detail_addon_id: None,
+            detail_remote_key: None,
+            _detail_subscription: None,
             queue_expanded: true,
             _activity_task: None,
             _controller_update_task: None,
@@ -309,6 +320,84 @@ impl Root {
         });
         self.my_addons_page = Some(page);
         self._my_addons_subscription = Some(subscription);
+    }
+
+    /// Keep one lazy detail entity. Leaving Detail clears its identity; a new
+    /// addon resets the tab, while a source-key change reloads remote data only.
+    fn sync_detail_page(&mut self, cx: &mut Context<Self>) {
+        if self.state.view != AppView::Detail {
+            if self.detail_installation_id.is_some() || self.detail_addon_id.is_some() {
+                if let Some(page) = &self.detail_page {
+                    page.update(cx, |page, cx| page.clear_detail(cx));
+                }
+                self.detail_installation_id = None;
+                self.detail_addon_id = None;
+                self.detail_remote_key = None;
+            }
+            return;
+        }
+        let (Some(installation), Some(controller), Some(services), Some(addon_id)) = (
+            self.selected_installation(),
+            self.selected_controller().cloned(),
+            self.services.clone(),
+            self.state.detail_id.clone(),
+        ) else {
+            return;
+        };
+        let remote_key = controller
+            .state()
+            .addons
+            .iter()
+            .find(|addon| addon.id == addon_id)
+            .and_then(|addon| addon.remote_key());
+        let installation_changed =
+            self.detail_installation_id.as_deref() != Some(installation.id.as_str());
+        let addon_changed = self.detail_addon_id.as_deref() != Some(addon_id.as_str());
+        let source_changed = !addon_changed && self.detail_remote_key != remote_key;
+        if !installation_changed && !addon_changed && !source_changed {
+            return;
+        }
+
+        if let Some(page) = &self.detail_page {
+            let page = page.clone();
+            let installation = installation.clone();
+            let controller = controller.clone();
+            let addon_id = addon_id.clone();
+            let remote_key = remote_key.clone();
+            page.update(cx, |page, cx| {
+                if installation_changed {
+                    page.set_installation(installation, controller, cx);
+                }
+                page.sync_addon(addon_id, remote_key, cx);
+            });
+        } else {
+            let activity = self.activity.clone();
+            let api = services.api().clone();
+            let cache_dir = crate::paths::cache_dir();
+            let page = cx.new(|_| {
+                AddonDetailPage::new(
+                    installation.clone(),
+                    controller.clone(),
+                    services.clone(),
+                    activity,
+                    api,
+                    cache_dir,
+                )
+            });
+            let subscription = cx.subscribe(&page, |root, _, event, cx| match event {
+                AddonDetailEvent::Back => root.go(AppView::Installed, cx),
+                AddonDetailEvent::OpenWebsite(addon) => root.open_website(addon, cx),
+                AddonDetailEvent::OverlayChanged => cx.notify(),
+            });
+            page.update(cx, |page, cx| {
+                page.sync_addon(addon_id.clone(), remote_key.clone(), cx);
+            });
+            self.detail_page = Some(page);
+            self._detail_subscription = Some(subscription);
+        }
+        self.detail_installation_id = Some(installation.id);
+        self.detail_addon_id = Some(addon_id);
+        self.detail_remote_key = remote_key;
     }
 
     fn open_addon(&mut self, addon_id: String, cx: &mut Context<Self>) {
@@ -650,6 +739,17 @@ impl Root {
     fn render_content(&self, tokens: &Tokens) -> AnyElement {
         if self.state.view == AppView::Installed {
             if let Some(page) = &self.my_addons_page {
+                return div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .child(page.clone())
+                    .into_any_element();
+            }
+        }
+        if self.state.view == AppView::Detail {
+            if let Some(page) = &self.detail_page {
                 return div()
                     .flex_1()
                     .flex()
@@ -1437,6 +1537,7 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_state();
         self.sync_my_addons_page(window, cx);
+        self.sync_detail_page(cx);
         let system_dark = is_system_dark(window);
         let is_dark = self.is_dark(system_dark);
         let tokens = Tokens::for_mode(self.theme_mode, system_dark);
@@ -1445,8 +1546,14 @@ impl Render for Root {
         let failed = self.initial_error.is_some();
         let onboarding = !initializing && !failed && is_onboarding(&self.state);
         let addons = self.selected_addons_state().unwrap_or_default();
+        let (lightbox, assign_dialog) = self
+            .detail_page
+            .as_ref()
+            .map(|page| page.read(cx).overlays())
+            .unwrap_or((None, None));
 
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -1462,6 +1569,8 @@ impl Render for Root {
                 self.render_shell(cx, &tokens, &accents, &addons)
                     .into_any_element()
             })
+            .children(lightbox)
+            .children(assign_dialog)
     }
 }
 

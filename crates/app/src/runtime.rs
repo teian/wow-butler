@@ -285,6 +285,11 @@ impl AppServices {
     pub fn api(&self) -> &ApiClient {
         &self.api
     }
+
+    /// Build a registry from the latest settings for lazy detail/search work.
+    pub fn sources(&self) -> SourceRegistry {
+        registry(&self.api, &self.settings())
+    }
 }
 
 fn registry(api: &ApiClient, settings: &AppSettings) -> SourceRegistry {

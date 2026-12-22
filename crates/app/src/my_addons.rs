@@ -1285,13 +1285,14 @@ impl Render for MyAddonsPage {
     }
 }
 
-struct Thumbnail {
+pub struct Thumbnail {
     name: String,
     image: Option<Arc<Image>>,
+    size: f32,
 }
 
 impl Thumbnail {
-    fn new(
+    pub fn new(
         url: Option<String>,
         name: String,
         api: ApiClient,
@@ -1299,7 +1300,11 @@ impl Thumbnail {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let this = Self { name, image: None };
+        let this = Self {
+            name,
+            image: None,
+            size: 34.0,
+        };
         let Some(url) = url.filter(|url| !url.trim().is_empty()) else {
             return this;
         };
@@ -1319,17 +1324,22 @@ impl Thumbnail {
         .detach();
         this
     }
+
+    pub fn with_size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
 }
 
 impl Render for Thumbnail {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = current_design(cx).tokens;
         div()
-            .w(px(34.))
-            .h(px(34.))
+            .w(px(self.size))
+            .h(px(self.size))
             .flex_none()
             .overflow_hidden()
-            .rounded(px(6.))
+            .rounded(px(if self.size >= 56.0 { 8.0 } else { 6.0 }))
             .border_1()
             .border_color(tokens.border)
             .bg(tokens.alt)
@@ -1346,7 +1356,13 @@ impl Render for Thumbnail {
                     .items_center()
                     .justify_center()
                     .font_family(FONT_MONO)
-                    .text_size(px(11.))
+                    .text_size(px(if self.size >= 56.0 {
+                        16.0
+                    } else if self.size >= 40.0 {
+                        12.0
+                    } else {
+                        11.0
+                    }))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(tokens.fg2)
                     .child(initials(&self.name))
@@ -1355,7 +1371,7 @@ impl Render for Thumbnail {
     }
 }
 
-async fn load_thumbnail(
+pub(crate) async fn load_thumbnail(
     url: &str,
     api: &ApiClient,
     cache_dir: &Path,

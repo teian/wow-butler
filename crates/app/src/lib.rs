@@ -8,6 +8,8 @@
 extern crate gpui_kit as gpui;
 
 pub mod activity;
+pub mod addon_detail;
+pub mod addon_media;
 mod app;
 pub mod design;
 pub mod my_addons;
