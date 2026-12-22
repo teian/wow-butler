@@ -7,6 +7,7 @@ use wow_butler_core::models::{
 };
 
 use crate::addon_source::AddonSource;
+use crate::api_client::ApiClient;
 use crate::source_registry::{SharedSource, SourceRegistry, SourceRegistryError};
 use crate::test_support::StubSource;
 
@@ -161,4 +162,42 @@ fn registry_uses_default_priority_and_rejects_missing_sources() {
         SourceRegistry::new(&settings, sources),
         Err(SourceRegistryError::MissingSource(label)) if label == "GitHub"
     ));
+}
+
+#[test]
+fn production_factory_builds_all_sources_and_applies_settings() {
+    let settings = AppSettings {
+        curseforge_api_key: Some("synthetic-core-key".to_string()),
+        wago_api_key: Some("12345678901234567890".to_string()),
+        github_token: Some("synthetic-token".to_string()),
+        ..Default::default()
+    };
+    let registry = SourceRegistry::from_settings(ApiClient::new(), &settings).unwrap();
+    assert_eq!(ids(registry.all()), DEFAULT_SOURCE_PRIORITY);
+    assert_eq!(ids(registry.active()), DEFAULT_SOURCE_PRIORITY);
+
+    let settings = AppSettings {
+        curseforge_api_key: Some("synthetic-core-key".to_string()),
+        wago_api_key: Some("short".to_string()),
+        disabled_sources: vec![AddonSourceId::TukUi],
+        ..Default::default()
+    };
+    let registry = SourceRegistry::from_settings(ApiClient::new(), &settings).unwrap();
+    assert_eq!(ids(registry.all()), DEFAULT_SOURCE_PRIORITY);
+    assert_eq!(
+        ids(registry.active()),
+        [
+            AddonSourceId::CurseForge,
+            AddonSourceId::WowUp,
+            AddonSourceId::WowInterface,
+            AddonSourceId::GitHub,
+        ]
+    );
+    assert!(
+        registry
+            .get(AddonSourceId::Wago)
+            .unwrap()
+            .unavailable_reason()
+            .is_some()
+    );
 }

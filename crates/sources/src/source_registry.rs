@@ -7,6 +7,13 @@ use std::sync::Arc;
 use wow_butler_core::models::{AddonSourceId, AppSettings};
 
 use crate::addon_source::AddonSource;
+use crate::api_client::ApiClient;
+use crate::curseforge_source::CurseForgeSource;
+use crate::github_source::GitHubSource;
+use crate::tukui_source::TukuiSource;
+use crate::wago_source::WagoSource;
+use crate::wowinterface_source::WowInterfaceSource;
+use crate::wowup_source::WowUpSource;
 
 pub type SharedSource = Arc<dyn AddonSource>;
 
@@ -39,6 +46,44 @@ impl SourceRegistry {
             priority: settings.source_priority.clone(),
             disabled: settings.disabled_sources.iter().copied().collect(),
         })
+    }
+
+    /// Build the production six-source registry from application settings.
+    /// CurseForge alone also considers the runtime/compile-time credential;
+    /// the other providers retain their explicit settings-based configuration.
+    pub fn from_settings(
+        api: ApiClient,
+        settings: &AppSettings,
+    ) -> Result<Self, SourceRegistryError> {
+        let mut sources: HashMap<AddonSourceId, SharedSource> = HashMap::new();
+        sources.insert(
+            AddonSourceId::CurseForge,
+            Arc::new(CurseForgeSource::new(
+                api.clone(),
+                Self::curseforge_api_key(settings),
+            )),
+        );
+        sources.insert(
+            AddonSourceId::Wago,
+            Arc::new(WagoSource::new(api.clone(), settings.wago_api_key.clone())),
+        );
+        sources.insert(
+            AddonSourceId::WowUp,
+            Arc::new(WowUpSource::new(api.clone())),
+        );
+        sources.insert(
+            AddonSourceId::TukUi,
+            Arc::new(TukuiSource::new(api.clone())),
+        );
+        sources.insert(
+            AddonSourceId::WowInterface,
+            Arc::new(WowInterfaceSource::new(api.clone())),
+        );
+        sources.insert(
+            AddonSourceId::GitHub,
+            Arc::new(GitHubSource::new(api, settings.github_token.clone())),
+        );
+        Self::new(settings, sources)
     }
 
     /// Resolve the CurseForge key as user settings → runtime environment →
