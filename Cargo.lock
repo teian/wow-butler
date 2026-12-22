@@ -9073,7 +9073,7 @@ checksum = "f17a85883d4e6d00e8a97c586de764dabcc06133f7f1d55dce5cdc070ad7fe59"
 
 [[package]]
 name = "wow-butler-app"
-version = "1.4.1"
+version = "2.0.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -9097,7 +9097,7 @@ dependencies = [
 
 [[package]]
 name = "wow-butler-core"
-version = "1.4.1"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "fancy-regex",
@@ -9115,7 +9115,7 @@ dependencies = [
 
 [[package]]
 name = "wow-butler-services"
-version = "1.4.1"
+version = "2.0.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -9139,7 +9139,7 @@ dependencies = [
 
 [[package]]
 name = "wow-butler-sources"
-version = "1.4.1"
+version = "2.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
