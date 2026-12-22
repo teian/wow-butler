@@ -1,0 +1,143 @@
+# Parity checklist — Flutter → Rust/GPUI
+
+This document tracks behavioral parity between the Flutter reference app and
+the Rust/GPUI rewrite (`openspec/changes/migrate-to-rust-gpui`). The Flutter
+implementation remains the behavioral oracle until every row is verified.
+**Flutter sources are removed only after every capability below is checked**
+(tasks 8.9/8.10).
+
+Legend: [x] verified · [~] partial / spike done · [ ] not started ·
+"auto" = automated test · "manual" = on-platform manual check.
+
+## Milestone 0 — bootstrap & feasibility spike results
+
+Recorded 2026-12-22 on the dev machine (Fedora 45 KDE Plasma, Wayland,
+NVIDIA). Toolchain: Rust 1.100.0 (pinned via `rust-toolchain.toml`/`mise.toml`),
+`gpui-kit 1.1.0` → `gpui 0.3.0`, `gpui-component 1.1.0`.
+
+| Spike item | Result | Evidence |
+| --- | --- | --- |
+| Cargo workspace, one-way crates | [x] | `cargo tree` shows core←sources←services←app; no GPUI outside `app` |
+| GPUI/gpui-kit compile + link (Linux) | [x] | `cargo build -p wow-butler-app` succeeds |
+| App opens a window (Linux/Wayland) | [x] | runs on KDE Wayland without crashing |
+| Frameless window + custom 40px title bar | [x] | screenshot: icon, title, subtitle, theme toggle, min/max/close |
+| Window geometry 1260x800, min 1040x640, centered | [x] | `WindowOptions` + screenshot (centered on monitor) |
+| Light/dark token theming | [x] | both themes screenshotted; unit tests on token values |
+| Bundled Noto fonts + app icons | [x] | `text_system().add_fonts` + `Image::from_bytes`; text/icons render |
+| tokio multi-thread → GPUI entity updates | [x] | background progress reached the foreground; UI stayed responsive |
+| Data dir matches path_provider (Linux) | [x] | unit test vs real `~/.local/share/de.fgehann.wow_butler/data` |
+| Window drag / min / max / close actions | [~] | wired to `start_window_move`/`minimize_window`/`zoom_window`/`remove_window`; interactive click-through still to confirm manually |
+| Windows + macOS compile | [ ] | deferred to native CI runners (task 8.5); cross-check from Linux not reliable (C deps/SDK) |
+| System tray (Linux ksni/zbus, Win/mac tray-icon) | [ ] | task 1.4 |
+| Native file dialogs without GTK (rfd portal) | [ ] | task 1.5 |
+
+### Known limitations / platform notes (milestone 0)
+
+- **Wayland focus:** GPUI windows are created and render, but KWin may not
+  raise them above already-focused windows (focus-stealing prevention). This
+  is a window-manager stacking behavior, not a rendering defect.
+- **Frameless controls:** drag uses `Window::start_window_move()` on
+  mouse-down (reliable on Wayland/X11). Native `window_control_area` hitboxes
+  primarily benefit Windows DWM; per-platform feel to be confirmed manually.
+- **App tests on headless CI:** current app tests are headless logic tests.
+  Display-bound UI tests will need Xvfb/a display (open question).
+- **macOS/Windows app ids** for the data dir are recorded in
+  `crates/app/src/paths.rs` and must be re-confirmed on those platforms.
+
+## Capability parity
+
+Each capability lists the Rust work, the automated tests, and the manual
+verification required before it counts as at parity.
+
+### application-architecture
+- [~] Cargo workspace + crate boundaries — auto: `cargo tree` boundary check (task 1.1/1.2)
+- [x] Off-UI-thread execution bridge — auto: task 1.6 spike
+- [ ] Typed errors + activity reporting — milestone 1/4
+- [ ] Behavioral parity gate (this document) — continuous
+
+### settings-persistence
+- [ ] serde models round-trip Flutter JSON — auto: task 2.1 + data-compat fixtures
+- [ ] Atomic/serialized storage writes, corrupt recovery — auto: task 2.10 (port `storage_test`)
+- [ ] Data-directory compatibility — auto: task 1.7 (Linux done); manual: macOS/Windows
+- [ ] Settings UI cards — manual: task 7.11
+
+### game-installations
+- [ ] Detection roots (Win/macOS/Linux/Wine/Lutris/Bottles/Proton) — auto: task 3.1/3.2 (port `installation_detector_test`)
+- [ ] Client validation, `.flavor.info`/`.build.info`, flavor derivation — auto: task 3.2
+- [ ] Stable SHA-1 installation ids + symlink dedupe — auto: task 3.2
+- [ ] User-selected paths, add/remove/refresh — auto+manual: task 3.3/3.4, 7.11
+
+### addon-identification
+- [ ] TOC parsing + `TocSelector` — auto: task 2.3 (port `toc_test`)
+- [ ] Murmur2 + folder fingerprints (CurseForge/MD5) — auto: task 2.4 (port `fingerprint_test`)
+- [ ] Folder scanner — auto: task 5.1
+- [ ] Sync reconciliation, matching, alternatives/relink — auto: tasks 5.2/5.3 (port `source_matching`/`source_fallback`/`website_only`)
+- [ ] Local/module/external classification — auto: task 5.2 + `external_addons` (task 2.8)
+
+### addon-sources
+- [ ] Shared HTTP client (30s timeout, German errors, streaming) — auto: task 4.1
+- [ ] Source registry/priority/availability — auto: task 4.2
+- [ ] CurseForge — auto: task 4.3 (port `curseforge_source_test`/`curseforge_download_test`)
+- [ ] Wago — auto: task 4.4
+- [ ] WowUp Hub — auto: task 4.5
+- [ ] TukUI — auto: task 4.6
+- [ ] WoWInterface — auto: task 4.7 (port `wowinterface_source_test`)
+- [ ] GitHub — auto: task 4.8 (port `github_source_test`)
+- [ ] Description conversion — auto: task 4.9 (port `description_test`)
+- [ ] Recorded fixtures + request assertions — auto: task 4.10
+
+### addon-management
+- [ ] Safe extraction/staging/layout normalization — auto: task 2.5 (port `addon_service_test` archive cases)
+- [ ] Update checking/planning — auto: tasks 5.4/5.5
+- [ ] Prepare/stage/apply + dependencies — auto: task 5.6
+- [ ] Parallel queue + limiter + pre-update WTF backup — auto: task 5.7 (port `parallel_install_test`)
+- [ ] Uninstall/preferences/batch — auto+manual: task 5.11, 7.5
+
+### addon-discovery
+- [ ] Multi-source parallel search + interleave + debounce — auto: task 5/7.7
+- [ ] Categories — auto: task 2.8 (port `addon_category_test`)
+- [ ] Discover + remote/installed detail pages — manual: tasks 7.6/7.7/7.8
+
+### website-install
+- [ ] Website-only detection/messaging — auto: task 5.3 + `website_only` tests
+- [ ] Browser download watcher — auto: task 5.8 (port `DownloadWatcher` tests)
+- [ ] Website-install dialog + loose archive install — auto+manual: tasks 5.9/5.10, 7.9
+
+### backups
+- [ ] ZIP create/layout/manifest — auto: task 6.1 (port `zip_backup_test`)
+- [ ] Change detection + retention — auto: task 6.2
+- [ ] ZIP restore + pre-restore snapshot — auto: task 6.3
+- [ ] Git backup repo/commits — auto: task 6.4 (local remotes; skip if git absent)
+- [ ] Git history/restore/manifest reinstall — auto: task 6.5
+- [ ] Backup controller + page — auto+manual: tasks 6.6, 7.10
+
+### desktop-shell
+- [x] Main window + custom title bar — manual: task 1.3 (screenshot)
+- [ ] Navigation/sidebar/status bar/queue — manual: task 7.3
+- [ ] Activity log + toasts + Protokoll dialog — manual: task 7.4
+- [ ] My Addons page — manual: task 7.5
+- [ ] System tray + close-to-tray — manual: tasks 1.4, 7.13
+- [ ] Background scheduler — auto: task 6.7 (time-injected)
+- [ ] Native dialogs + external links — manual: tasks 1.5, 7.14
+- [ ] Theme tokens + German formatting — auto: task 2.8/2.9 + manual: 7.2
+
+### build-packaging
+- [x] Cargo build + pinned toolchain + `Cargo.lock` — auto: task 1.1
+- [x] just-based tasks (`check`/`test`/`run`/`package` dispatch) — auto: task 1.1
+- [ ] Linux packaging (deb/rpm/Arch/tar.gz) — manual: task 8.1
+- [ ] Windows MSI (shared UpgradeCode) + portable zip — manual: task 8.2
+- [ ] macOS DMG/zip — manual: task 8.3
+- [ ] Version from workspace SemVer — auto: task 8.4
+- [ ] Release CI matrix — manual: task 8.5
+- [ ] Remove Flutter after parity — manual: task 8.10
+
+## Open questions (from design.md) — to resolve
+
+- [x] Compatible GPUI/gpui-kit versions → `gpui-kit 1.1.0` / `gpui 0.3.0` (pinned).
+- [ ] Frameless drag/controls + tray feel on each platform (manual, tasks 1.4/7.13).
+- [ ] Linux tray (ksni vs tray-icon) and dialog (rfd portal vs GPUI) choice (tasks 1.4/1.5).
+- [ ] Exact path_provider dirs on Windows/macOS (task 1.7 recorded; confirm on-platform).
+- [ ] GPUI renderer on NVIDIA + CI headless/software rendering (partially verified on dev machine).
+- [ ] Icon set replacing Material icons; compact-number formatting vs Dart `intl` (milestone 3/7).
+- [ ] CI runners for the GPUI graphics stack; app tests via Xvfb or compile-only (task 8.5).
+- [ ] Evidence required to close this checklist before Flutter removal (task 8.9).
