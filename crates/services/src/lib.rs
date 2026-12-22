@@ -14,6 +14,7 @@ pub mod addon_service;
 pub mod addons_controller;
 pub mod async_limiter;
 pub mod download_watcher;
+pub mod git_backup;
 mod ids;
 pub mod installation_detector;
 pub mod installation_settings;
@@ -30,6 +31,7 @@ pub use addons_controller::{
 };
 pub use async_limiter::AsyncLimiter;
 pub use download_watcher::DownloadWatcher;
+pub use git_backup::{GitBackupOutcome, GitBackupService, GitError};
 pub use installation_detector::{DetectorPlatform, InstallationDetector};
 pub use installation_settings::{InstallationError, InstallationManager};
 pub use storage::{Storage, StorageError};
