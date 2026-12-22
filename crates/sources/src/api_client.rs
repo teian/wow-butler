@@ -325,6 +325,18 @@ impl JsonRead for Map<String, Value> {
     }
 }
 
+/// String interpolation of a dynamic Dart value (`${value}`), including
+/// `null` and non-string JSON values.
+pub fn dart_string(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => "null".to_string(),
+        Some(Value::String(value)) => value.clone(),
+        Some(Value::Bool(value)) => value.to_string(),
+        Some(Value::Number(value)) => value.to_string(),
+        Some(value) => value.to_string(),
+    }
+}
+
 /// Normalize a provider timestamp to Flutter's DateTime.toIso8601String form.
 pub fn normalize_date(value: &str) -> Option<String> {
     let value = value.trim();

@@ -7,6 +7,8 @@ pub mod addon_source;
 pub mod api_client;
 pub mod description;
 pub mod source_registry;
+pub mod wago_source;
+pub mod wowup_source;
 
 #[cfg(test)]
 mod test_support;
