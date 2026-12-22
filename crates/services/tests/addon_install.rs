@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io::{Cursor, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use url::Url;
@@ -14,6 +15,7 @@ use wow_butler_core::models::{
 use wow_butler_services::addon_service::{AddonService, ProgressCallback};
 use wow_butler_services::addons_controller::{AddonsController, LogLevel, QueueStage};
 use wow_butler_services::storage::Storage;
+use wow_butler_services::website_install::{WebsiteInstallFlow, WebsitePhase};
 use wow_butler_sources::addon_source::{AddonMatch, AddonSource, SourceResult};
 use wow_butler_sources::curseforge_source::CurseForgeSource;
 use wow_butler_sources::{ApiClient, SharedSource, SourceRegistry};
@@ -549,4 +551,162 @@ async fn controller_local_install_clears_progress_and_logs_success() {
             .any(|entry| entry.level == LogLevel::Success)
     );
     assert!(inst.addons_path().join("Foo/Foo.toc").exists());
+}
+
+#[tokio::test]
+async fn website_flow_opens_page_and_confirms_manual_mismatch() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let downloads = temp.path().join("downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    let archive = temp.path().join("Details-1.0-beta.zip");
+    write_zip(&archive, &[("Details/Details.toc", "## Title: Details\n")]);
+    let mut remote = remote("7", "Details", String::new());
+    remote.website_url = Some("https://example.invalid/details".to_string());
+    let mut release = remote.releases[0].clone();
+    release.file_name = Some("Details-1.0.zip".to_string());
+    let registry = registry(Arc::new(InstallSource::new()));
+    let controller = AddonsController::new(
+        inst.clone(),
+        service(registry.clone()),
+        Storage::new(temp.path().join("data")),
+        AppSettings::default,
+    );
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let opened_hook = opened.clone();
+    let confirmations = Arc::new(Mutex::new(Vec::new()));
+    let confirmations_hook = confirmations.clone();
+    let picked = archive.clone();
+    let flow =
+        WebsiteInstallFlow::new(controller, registry, remote, release, None, Some(downloads))
+            .with_opener(move |url| opened_hook.lock().unwrap().push(url))
+            .with_file_picker(move |_| {
+                let picked = picked.clone();
+                async move { Some(picked) }
+            })
+            .with_confirmer(move |message| {
+                let confirmations = confirmations_hook.clone();
+                async move {
+                    confirmations.lock().unwrap().push(message);
+                    true
+                }
+            })
+            .with_watch_interval(Duration::from_millis(20));
+
+    flow.start();
+    assert!(flow.pick_file().await);
+
+    assert_eq!(flow.snapshot().phase, WebsitePhase::Closed);
+    assert_eq!(
+        opened.lock().unwrap().as_slice(),
+        ["https://example.invalid/details"]
+    );
+    let confirmations = confirmations.lock().unwrap();
+    assert_eq!(confirmations.len(), 1);
+    assert!(confirmations[0].contains("Details-1.0.zip"));
+    assert!(confirmations[0].contains("Details-1.0-beta.zip"));
+    drop(confirmations);
+    assert!(inst.addons_path().join("Details/Details.toc").exists());
+    flow.cancel();
+}
+
+#[tokio::test]
+async fn website_flow_declined_mismatch_does_not_install() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let archive = temp.path().join("Details-1.0-beta.zip");
+    write_zip(&archive, &[("Details/Details.toc", "## Title: Details\n")]);
+    let remote = remote("7", "Details", String::new());
+    let mut release = remote.releases[0].clone();
+    release.file_name = Some("Details-1.0.zip".to_string());
+    let registry = registry(Arc::new(InstallSource::new()));
+    let controller = AddonsController::new(
+        inst.clone(),
+        service(registry.clone()),
+        Storage::new(temp.path().join("data")),
+        AppSettings::default,
+    );
+    let picked = archive.clone();
+    let flow = WebsiteInstallFlow::new(
+        controller,
+        registry,
+        remote,
+        release,
+        None,
+        Some(temp.path().to_path_buf()),
+    )
+    .with_file_picker(move |_| {
+        let picked = picked.clone();
+        async move { Some(picked) }
+    })
+    .with_confirmer(|_| async { false });
+
+    assert!(!flow.pick_file().await);
+    assert_eq!(flow.snapshot().phase, WebsitePhase::Waiting);
+    assert!(!inst.addons_path().join("Details/Details.toc").exists());
+    flow.cancel();
+}
+
+#[tokio::test]
+async fn website_flow_rearms_watcher_after_a_failed_archive() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let downloads = temp.path().join("downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    let invalid = temp.path().join("invalid.zip");
+    std::fs::write(&invalid, b"not a zip").unwrap();
+    let remote = remote("good", "Good", String::new());
+    let release = remote.releases[0].clone();
+    let registry = registry(Arc::new(InstallSource::new()));
+    let controller = AddonsController::new(
+        inst.clone(),
+        service(registry.clone()),
+        Storage::new(temp.path().join("data")),
+        AppSettings::default,
+    );
+    let picked = invalid.clone();
+    let flow = WebsiteInstallFlow::new(
+        controller.clone(),
+        registry,
+        remote,
+        release,
+        None,
+        Some(downloads.clone()),
+    )
+    .with_file_picker(move |_| {
+        let picked = picked.clone();
+        async move { Some(picked) }
+    })
+    .with_watch_interval(Duration::from_millis(20));
+
+    flow.start();
+    assert!(!flow.pick_file().await);
+    assert_eq!(flow.snapshot().phase, WebsitePhase::Waiting);
+    assert!(flow.snapshot().last_error.is_some());
+
+    let valid = downloads.join("Good.zip");
+    write_zip(&valid, &[("Good/Good.toc", "## Title: Good\n")]);
+    let mut closed = false;
+    for _ in 0..100 {
+        if flow.snapshot().phase == WebsitePhase::Closed {
+            closed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(closed, "watcher did not install the valid retry archive");
+    assert!(inst.addons_path().join("Good/Good.toc").exists());
+    assert!(
+        controller
+            .logs()
+            .iter()
+            .any(|entry| entry.level == LogLevel::Error)
+    );
+    assert!(
+        controller
+            .logs()
+            .iter()
+            .any(|entry| entry.level == LogLevel::Success)
+    );
+    flow.cancel();
 }

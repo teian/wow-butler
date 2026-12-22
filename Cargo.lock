@@ -8426,6 +8426,7 @@ version = "1.4.1"
 dependencies = [
  "async-trait",
  "chrono",
+ "dirs 6.0.0",
  "futures",
  "path-clean",
  "rand 0.8.8",

@@ -18,6 +18,7 @@ mod ids;
 pub mod installation_detector;
 pub mod installation_settings;
 pub mod storage;
+pub mod website_install;
 
 pub use addon_scanner::{scan_addon_folders, scan_addon_folders_sync, scan_folder_sync};
 pub use addon_service::{
@@ -31,3 +32,4 @@ pub use download_watcher::DownloadWatcher;
 pub use installation_detector::{DetectorPlatform, InstallationDetector};
 pub use installation_settings::{InstallationError, InstallationManager};
 pub use storage::{Storage, StorageError};
+pub use website_install::{WebsiteInstallFlow, WebsitePhase, WebsiteSnapshot};
