@@ -8412,11 +8412,13 @@ dependencies = [
 name = "wow-butler-sources"
 version = "1.4.1"
 dependencies = [
+ "async-trait",
  "chrono",
  "regex",
  "reqwest",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "url",
  "wiremock",
