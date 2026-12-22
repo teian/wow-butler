@@ -8,6 +8,7 @@
 extern crate gpui_kit as gpui;
 
 mod app;
+pub mod paths;
 mod theme;
 
 pub use app::run;

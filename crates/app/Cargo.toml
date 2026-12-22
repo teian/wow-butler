@@ -24,3 +24,6 @@ wow-butler-services = { path = "../services" }
 # `gpui-component`, `gpui-base` and assets, so the app lists it alone.
 # Pinned exactly; upgrade deliberately and re-verify (see docs/parity.md).
 gpui-kit = "=1.1.0"
+
+# Platform directories (data dir, downloads) matching Flutter path_provider.
+dirs = "6"
