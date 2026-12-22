@@ -3,7 +3,7 @@
 //! `orderFolders` helpers in `lib/services/addon_service.dart`.
 
 use std::io::{Read, Seek};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 use path_clean::PathClean;
@@ -56,6 +56,48 @@ pub fn extract_archive_safely<R: Read + Seek>(
         std::io::copy(&mut entry, &mut out)?;
     }
     Ok(())
+}
+
+/// Extract regular files from a TAR archive with the same containment rules
+/// as ZIP extraction. Links, absolute/drive paths and parent traversal are
+/// skipped; backslashes become nested path separators.
+pub fn extract_tar_safely<R: Read>(reader: R, out_dir: &Path) -> Result<(), ArchiveError> {
+    let root = std::path::absolute(out_dir)?.clean();
+    std::fs::create_dir_all(&root)?;
+    let mut archive = tar::Archive::new(reader);
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let raw_name = entry.path_bytes();
+        let name = String::from_utf8_lossy(raw_name.as_ref()).replace('\\', "/");
+        if unsafe_archive_path(&name) {
+            continue;
+        }
+        let target = root.join(&name).clean();
+        if !target.starts_with(&root) {
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut out = std::fs::File::create(&target)?;
+        std::io::copy(&mut entry, &mut out)?;
+    }
+    Ok(())
+}
+
+fn unsafe_archive_path(name: &str) -> bool {
+    let path = Path::new(name);
+    name.as_bytes().get(1) == Some(&b':')
+        || path.is_absolute()
+        || path.components().any(|component| {
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
 }
 
 fn flavor_suffix_re() -> &'static Regex {
@@ -360,6 +402,44 @@ mod tests {
         let out_dir = tmp.join("x");
         let _ = extract_archive_safely(std::fs::File::open(&zip).unwrap(), &out_dir);
         assert!(!tmp.join("outside.lua").exists(), "zip-slip entry escaped");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn tar_extraction_skips_traversal_and_normalizes_backslashes() {
+        let tmp = tempdir("tarslip");
+        let mut bytes = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut bytes);
+            for (name, content) in [
+                ("Safe/ok.lua", "y"),
+                ("../outside.lua", "x"),
+                (r"BS\Mod\core.lua", "z"),
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Regular);
+                header
+                    .set_path(if name.contains("..") { "safe" } else { name })
+                    .unwrap();
+                header.set_mode(0o644);
+                header.set_size(content.len() as u64);
+                if name.contains("..") {
+                    // tar::Header rejects this path through its checked setter;
+                    // write the raw field to exercise our extractor's guard.
+                    let bytes = header.as_mut_bytes();
+                    bytes[..name.len()].copy_from_slice(name.as_bytes());
+                    bytes[name.len()] = 0;
+                }
+                header.set_cksum();
+                builder.append(&header, content.as_bytes()).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+        let out = tmp.join("out");
+        extract_tar_safely(std::io::Cursor::new(bytes), &out).unwrap();
+        assert!(out.join("Safe/ok.lua").exists());
+        assert!(out.join("BS/Mod/core.lua").exists());
+        assert!(!tmp.join("outside.lua").exists());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

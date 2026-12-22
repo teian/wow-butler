@@ -31,7 +31,7 @@ pub use addons_controller::{
 };
 pub use async_limiter::AsyncLimiter;
 pub use download_watcher::DownloadWatcher;
-pub use git_backup::{GitBackupOutcome, GitBackupService, GitError};
+pub use git_backup::{GitBackupOutcome, GitBackupService, GitCommit, GitError};
 pub use installation_detector::{DetectorPlatform, InstallationDetector};
 pub use installation_settings::{InstallationError, InstallationManager};
 pub use storage::{Storage, StorageError};

@@ -24,4 +24,5 @@ md-5 = "0.10"
 sha1 = "0.10"
 path-clean = "1"
 walkdir = "2"
+tar = "0.4"
 zip = { version = "7", default-features = false, features = ["deflate"] }

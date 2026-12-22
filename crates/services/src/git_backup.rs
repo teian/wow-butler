@@ -1,12 +1,14 @@
 //! Git-backed addon snapshots — ported from
 //! `lib/services/backup/git_backup_service.dart` (backup/push portion).
 
+use std::io::Cursor;
 use std::path::Path;
 
-use chrono::Local;
+use chrono::{Local, NaiveDateTime};
+use wow_butler_core::archive::{ArchiveError, extract_tar_safely};
 use wow_butler_core::datetime::format_flutter;
 use wow_butler_core::models::{GitBackupSettings, InstalledAddon, WowInstallation};
-use wow_butler_core::sync::{is_wow_temp_file, mirror_directory_sync};
+use wow_butler_core::sync::{BackupScope, is_wow_temp_file, mirror_directory_sync};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
@@ -14,6 +16,8 @@ pub enum GitError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error("Archivfehler: {0}")]
+    Archive(#[from] ArchiveError),
     #[error("{0}")]
     Message(String),
     #[error("Git-Aufgabe fehlgeschlagen: {0}")]
@@ -28,6 +32,19 @@ pub struct GitBackupOutcome {
     pub push_error: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitCommit {
+    pub hash: String,
+    pub date: NaiveDateTime,
+    pub message: String,
+}
+
+impl GitCommit {
+    pub fn short_hash(&self) -> String {
+        self.hash.chars().take(8).collect()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GitBackupService;
 
@@ -35,6 +52,13 @@ pub struct GitBackupService;
 struct GitOutput {
     code: i32,
     stdout: String,
+    stderr: String,
+}
+
+#[derive(Debug)]
+struct GitBytesOutput {
+    code: i32,
+    stdout: Vec<u8>,
     stderr: String,
 }
 
@@ -255,6 +279,157 @@ impl GitBackupService {
         Ok(())
     }
 
+    /// List commits touching the current or legacy installation folder.
+    pub async fn history(
+        &self,
+        settings: &GitBackupSettings,
+        inst: &WowInstallation,
+        limit: usize,
+    ) -> Result<Vec<GitCommit>, GitError> {
+        let Some(repo) = settings.repo_path.as_deref().map(Path::new) else {
+            return Ok(Vec::new());
+        };
+        if tokio::fs::metadata(repo.join(".git")).await.is_err() {
+            return Ok(Vec::new());
+        }
+        let head = self
+            .git_result(
+                repo,
+                &[
+                    "rev-parse".to_string(),
+                    "--verify".to_string(),
+                    "HEAD".to_string(),
+                ],
+            )
+            .await?;
+        if head.code != 0 {
+            return Ok(Vec::new());
+        }
+        let output = self
+            .git(
+                repo,
+                &[
+                    "log".to_string(),
+                    "-n".to_string(),
+                    limit.to_string(),
+                    "--format=%H%x1f%aI%x1f%s".to_string(),
+                    "--".to_string(),
+                    inst.slug(),
+                    inst.legacy_slug(),
+                ],
+            )
+            .await?;
+        let mut commits = Vec::new();
+        for line in output.lines() {
+            let parts: Vec<&str> = line.split('\x1f').collect();
+            if parts.len() != 3 {
+                continue;
+            }
+            let Ok(date) = chrono::DateTime::parse_from_rfc3339(parts[1]) else {
+                continue;
+            };
+            commits.push(GitCommit {
+                hash: parts[0].to_string(),
+                date: date.naive_utc(),
+                message: parts[2].to_string(),
+            });
+        }
+        Ok(commits)
+    }
+
+    pub async fn history_default(
+        &self,
+        settings: &GitBackupSettings,
+        inst: &WowInstallation,
+    ) -> Result<Vec<GitCommit>, GitError> {
+        self.history(settings, inst, 100).await
+    }
+
+    /// Read the addon manifest at a commit, falling back to the legacy slug.
+    pub async fn manifest_at(
+        &self,
+        settings: &GitBackupSettings,
+        inst: &WowInstallation,
+        commit: &str,
+    ) -> Result<Option<Vec<InstalledAddon>>, GitError> {
+        let repo = repo_path(settings)?;
+        let slug = self.slug_at(repo, inst, commit).await?;
+        let output = self
+            .git_result(
+                repo,
+                &["show".to_string(), format!("{commit}:{slug}/addons.json")],
+            )
+            .await?;
+        if output.code != 0 {
+            return Ok(None);
+        }
+        Ok(Some(serde_json::from_str(&output.stdout)?))
+    }
+
+    /// Commit the current state, then restore files from a historical commit.
+    pub async fn restore(
+        &self,
+        settings: &GitBackupSettings,
+        inst: &WowInstallation,
+        current_addons: &[InstalledAddon],
+        commit: &str,
+        scope: BackupScope,
+    ) -> Result<(), GitError> {
+        let message = format!("Stand vor Wiederherstellung von {}", short_hash(commit));
+        self.backup(settings, inst, current_addons, Some(&message))
+            .await?;
+        let repo = repo_path(settings)?;
+        let slug = self.slug_at(repo, inst, commit).await?;
+        let output = self
+            .git_bytes_result(
+                repo,
+                &[
+                    "archive".to_string(),
+                    "--format=tar".to_string(),
+                    commit.to_string(),
+                    "--".to_string(),
+                    slug.clone(),
+                ],
+            )
+            .await?;
+        if output.code != 0 {
+            return Err(GitError::Message(format!(
+                "git archive: {}",
+                output.stderr.trim()
+            )));
+        }
+        let client_path = inst.client_path_buf();
+        tokio::task::spawn_blocking(move || {
+            restore_tar_sync(output.stdout, &slug, &client_path, scope)
+        })
+        .await
+        .map_err(|error| GitError::Task(error.to_string()))??;
+        Ok(())
+    }
+
+    async fn slug_at(
+        &self,
+        repo: &Path,
+        inst: &WowInstallation,
+        commit: &str,
+    ) -> Result<String, GitError> {
+        let result = self
+            .git_result(
+                repo,
+                &[
+                    "cat-file".to_string(),
+                    "-e".to_string(),
+                    format!("{commit}:{}", inst.slug()),
+                ],
+            )
+            .await?;
+        Ok(if result.code == 0 {
+            inst.slug()
+        } else {
+            inst.legacy_slug()
+        })
+    }
+
     async fn identity_args(&self, repo: &Path) -> Result<Vec<String>, GitError> {
         let email = self
             .git_result(repo, &["config".to_string(), "user.email".to_string()])
@@ -310,6 +485,30 @@ impl GitBackupService {
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
     }
+
+    async fn git_bytes_result(
+        &self,
+        repo: &Path,
+        args: &[String],
+    ) -> Result<GitBytesOutput, GitError> {
+        let output = tokio::process::Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .await
+            .map_err(|_| {
+                GitError::Message(
+                    "git wurde nicht gefunden. Bitte git installieren und zum PATH hinzufügen."
+                        .to_string(),
+                )
+            })?;
+        Ok(GitBytesOutput {
+            code: output.status.code().unwrap_or(-1),
+            stdout: output.stdout,
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
 }
 
 fn repo_path(settings: &GitBackupSettings) -> Result<&Path, GitError> {
@@ -318,6 +517,37 @@ fn repo_path(settings: &GitBackupSettings) -> Result<&Path, GitError> {
         .as_deref()
         .map(Path::new)
         .ok_or_else(|| GitError::Message("Git-Repository nicht konfiguriert.".to_string()))
+}
+
+fn restore_tar_sync(
+    tar: Vec<u8>,
+    slug: &str,
+    client_path: &Path,
+    scope: BackupScope,
+) -> Result<(), GitError> {
+    let staging = client_path.join(".wow-butler-restore");
+    let result = (|| {
+        if staging.exists() {
+            std::fs::remove_dir_all(&staging)?;
+        }
+        extract_tar_safely(Cursor::new(tar), &staging)?;
+        let root = staging.join(slug);
+        let addons = root.join("Interface/AddOns");
+        if scope.addons && addons.is_dir() {
+            mirror_directory_sync(&addons, &client_path.join("Interface/AddOns"), None)?;
+        }
+        let wtf = root.join("WTF");
+        if scope.wtf && wtf.is_dir() {
+            mirror_directory_sync(&wtf, &client_path.join("WTF"), Some(&is_wow_temp_file))?;
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+
+fn short_hash(hash: &str) -> String {
+    hash.chars().take(8).collect()
 }
 
 fn mirror_into_repo(

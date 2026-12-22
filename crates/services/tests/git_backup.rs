@@ -5,6 +5,7 @@ use serde_json::Value;
 use wow_butler_core::models::{
     AddonRelease, GameFlavor, GitBackupSettings, InstalledAddon, WowClientType, WowInstallation,
 };
+use wow_butler_core::sync::BackupScope;
 use wow_butler_services::git_backup::GitBackupService;
 
 fn write(path: &Path, content: &str) {
@@ -167,4 +168,122 @@ async fn push_success_and_push_error_are_reported() {
     assert!(failed.commit.is_some());
     assert!(!failed.pushed);
     assert!(failed.push_error.is_some());
+}
+
+#[tokio::test]
+async fn history_manifest_and_restore_support_legacy_slugs() {
+    let service = GitBackupService;
+    if !require_git(&service).await {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let repo = temp.path().join("repo");
+    let settings = settings(&repo);
+    service.ensure_repo(&settings).await.unwrap();
+    let addon = InstalledAddon {
+        id: "legacy-addon".to_string(),
+        name: "Legacy".to_string(),
+        folders: vec!["A".to_string()],
+        ..Default::default()
+    };
+    write(
+        &repo.join("retail-abcdef01/addons.json"),
+        &serde_json::to_string_pretty(&vec![addon]).unwrap(),
+    );
+    write(
+        &repo.join("retail-abcdef01/Interface/AddOns/A/A.toc"),
+        "## Title: A",
+    );
+    write(&repo.join("retail-abcdef01/WTF/Config.wtf"), "SET a \"1\"");
+    assert!(
+        git(
+            &repo,
+            &[
+                "add",
+                "-A",
+                "--",
+                "retail-abcdef01",
+                ".gitattributes",
+                ".gitignore"
+            ],
+        )
+        .status
+        .success()
+    );
+    assert!(
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@localhost",
+                "commit",
+                "-q",
+                "-m",
+                "legacy snapshot",
+            ],
+        )
+        .status
+        .success()
+    );
+    let hash = String::from_utf8(git(&repo, &["rev-parse", "HEAD"]).stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+
+    let manifest = service
+        .manifest_at(&settings, &inst, &hash)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(manifest[0].id, "legacy-addon");
+    let history = service.history(&settings, &inst, 100).await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].message, "legacy snapshot");
+    assert_eq!(
+        history[0].short_hash(),
+        hash.chars().take(8).collect::<String>()
+    );
+
+    write(
+        &inst.wtf_path().join("Config.wtf"),
+        "broken state with a different size",
+    );
+    std::fs::remove_dir_all(inst.addons_path().join("A")).unwrap();
+    service
+        .restore(&settings, &inst, &[], &hash, BackupScope::all())
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(inst.wtf_path().join("Config.wtf")).unwrap(),
+        "SET a \"1\""
+    );
+    assert!(inst.addons_path().join("A/A.toc").exists());
+    assert!(!inst.client_path_buf().join(".wow-butler-restore").exists());
+    let history = service.history(&settings, &inst, 100).await.unwrap();
+    assert!(
+        history[0]
+            .message
+            .starts_with("Stand vor Wiederherstellung von ")
+    );
+
+    write(
+        &inst.wtf_path().join("Config.wtf"),
+        "broken again with another size",
+    );
+    write(&inst.addons_path().join("A/A.toc"), "broken addon");
+    service
+        .restore(&settings, &inst, &[], &hash, BackupScope::wtf_only())
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(inst.wtf_path().join("Config.wtf")).unwrap(),
+        "SET a \"1\""
+    );
+    assert_eq!(
+        std::fs::read_to_string(inst.addons_path().join("A/A.toc")).unwrap(),
+        "broken addon"
+    );
 }
