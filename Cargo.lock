@@ -8434,8 +8434,11 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "url",
+ "wiremock",
  "wow-butler-core",
  "wow-butler-sources",
+ "zip",
 ]
 
 [[package]]

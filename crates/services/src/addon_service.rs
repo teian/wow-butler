@@ -6,18 +6,21 @@
 //! mock registries follow the same path as production.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::Duration as ChronoDuration;
 use futures::future::join_all;
+use wow_butler_core::archive::{ArchiveError, extract_addon_archive, order_folders};
 use wow_butler_core::datetime::{format_flutter, parse_naive};
 use wow_butler_core::models::{
     AddonAlternative, AddonFolder, AddonRelease, AddonSourceId, InstalledAddon, ReleaseChannel,
     RemoteAddon, WowInstallation,
 };
+use wow_butler_core::strings::WEBSITE_ONLY_MESSAGE;
 use wow_butler_core::util::is_known_external_addon;
 use wow_butler_sources::addon_source::{AddonMatch, SourceError};
-use wow_butler_sources::{ApiClient, SourceRegistry};
+use wow_butler_sources::{ApiClient, ApiError, SourceRegistry};
 
 use crate::addon_scanner::scan_addon_folders;
 use crate::ids::new_id;
@@ -31,6 +34,10 @@ pub enum AddonError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Source(#[from] SourceError),
+    #[error(transparent)]
+    Api(#[from] ApiError),
+    #[error("Archivfehler: {0}")]
+    Archive(#[from] ArchiveError),
     #[error("{0}")]
     Message(String),
 }
@@ -696,6 +703,533 @@ impl AddonService {
             }
         }
     }
+}
+
+/// Callback for install progress in the 0..=1 range.
+pub type ProgressCallback = Arc<dyn Fn(f64) + Send + Sync + 'static>;
+
+/// A downloaded or copied release waiting in its private staging directory.
+#[derive(Clone, Debug)]
+pub struct PreparedInstall {
+    pub remote: RemoteAddon,
+    pub release: AddonRelease,
+    staging: PathBuf,
+    folders: Vec<PathBuf>,
+}
+
+impl PreparedInstall {
+    pub fn staging_path(&self) -> &Path {
+        &self.staging
+    }
+
+    pub fn folders(&self) -> &[PathBuf] {
+        &self.folders
+    }
+
+    /// Delete this staging directory and remove the shared parent only when
+    /// no other concurrent prepare is using it. Safe to call repeatedly.
+    pub async fn discard(&self) {
+        discard_staging(&self.staging).await;
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Dependency {
+    source: AddonSourceId,
+    id: String,
+    channel: ReleaseChannel,
+}
+
+enum Fetch {
+    Download,
+    Local(PathBuf),
+}
+
+impl AddonService {
+    /// Download and extract a release without touching the live AddOns tree.
+    pub async fn prepare(
+        &self,
+        inst: &WowInstallation,
+        remote: &RemoteAddon,
+        release: &AddonRelease,
+        on_progress: Option<ProgressCallback>,
+    ) -> Result<PreparedInstall, AddonError> {
+        if release.download_url.is_empty() {
+            return Err(AddonError::Message(format!(
+                "{}: {WEBSITE_ONLY_MESSAGE}",
+                remote.name
+            )));
+        }
+        self.stage(inst, remote, release, on_progress, Fetch::Download)
+            .await
+    }
+
+    /// Stage a local archive, including website-only releases whose remote
+    /// download URL is intentionally empty.
+    pub async fn prepare_file(
+        &self,
+        inst: &WowInstallation,
+        remote: &RemoteAddon,
+        release: &AddonRelease,
+        archive: &Path,
+        on_progress: Option<ProgressCallback>,
+    ) -> Result<PreparedInstall, AddonError> {
+        self.stage(
+            inst,
+            remote,
+            release,
+            on_progress,
+            Fetch::Local(archive.to_path_buf()),
+        )
+        .await
+    }
+
+    async fn stage(
+        &self,
+        inst: &WowInstallation,
+        remote: &RemoteAddon,
+        release: &AddonRelease,
+        on_progress: Option<ProgressCallback>,
+        fetch: Fetch,
+    ) -> Result<PreparedInstall, AddonError> {
+        let staging = inst
+            .interface_path()
+            .join(".wow-butler-staging")
+            .join(new_id());
+        tokio::fs::create_dir_all(&staging).await?;
+        let mut prepared = PreparedInstall {
+            remote: remote.clone(),
+            release: release.clone(),
+            staging: staging.clone(),
+            folders: Vec::new(),
+        };
+        let result: Result<Vec<PathBuf>, AddonError> = async {
+            let zip = staging.join("download.zip");
+            match fetch {
+                Fetch::Download => {
+                    let registry = self.registry();
+                    let Some(source) = registry.get(remote.source).cloned() else {
+                        return Err(AddonError::Message(format!(
+                            "Quelle nicht konfiguriert: {}",
+                            remote.source.label()
+                        )));
+                    };
+                    let requests = source.download_requests(remote, release).await?;
+                    let mut last_error = None;
+                    let mut downloaded = false;
+                    for request in requests {
+                        let scaled = scaled_progress(&on_progress, 0.8);
+                        let callback = scaled.as_ref().map(|callback| {
+                            callback.as_ref() as &(dyn Fn(f64) + Send + Sync + 'static)
+                        });
+                        match self
+                            .api
+                            .download(&request.uri, &zip, Some(&request.headers), callback)
+                            .await
+                        {
+                            Ok(()) => {
+                                downloaded = true;
+                                break;
+                            }
+                            Err(error) => last_error = Some(error),
+                        }
+                    }
+                    if !downloaded {
+                        return Err(last_error.map_or_else(
+                            || {
+                                AddonError::Message(format!(
+                                    "{}: Download fehlgeschlagen.",
+                                    remote.name
+                                ))
+                            },
+                            AddonError::Api,
+                        ));
+                    }
+                }
+                Fetch::Local(archive) => {
+                    tokio::fs::copy(&archive, &zip).await?;
+                    report(&on_progress, 0.8);
+                }
+            }
+            let folders = extract_async(zip, staging.join("extract"), remote.name.clone()).await?;
+            if folders.is_empty() {
+                return Err(AddonError::Message(format!(
+                    "{}: Archiv enthält keine Addon-Ordner.",
+                    remote.name
+                )));
+            }
+            report(&on_progress, 0.85);
+            Ok(folders)
+        }
+        .await;
+        match result {
+            Ok(folders) => {
+                prepared.folders = folders;
+                Ok(prepared)
+            }
+            Err(error) => {
+                prepared.discard().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Prepare and apply a release, including missing required dependencies.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn install(
+        &self,
+        inst: &WowInstallation,
+        addons: &[InstalledAddon],
+        remote: &RemoteAddon,
+        release: &AddonRelease,
+        channel: Option<ReleaseChannel>,
+        on_progress: Option<ProgressCallback>,
+        visited: Option<HashSet<String>>,
+    ) -> Result<Vec<InstalledAddon>, AddonError> {
+        let prepared = self
+            .prepare(inst, remote, release, on_progress.clone())
+            .await?;
+        self.apply_with_dependencies(
+            inst,
+            addons.to_vec(),
+            prepared,
+            channel,
+            on_progress,
+            visited.unwrap_or_default(),
+        )
+        .await
+    }
+
+    /// Apply an already prepared release. Callers must serialize applies for
+    /// the same installation; independent prepares may run concurrently.
+    pub async fn apply(
+        &self,
+        inst: &WowInstallation,
+        addons: &[InstalledAddon],
+        prepared: PreparedInstall,
+        channel: Option<ReleaseChannel>,
+        on_progress: Option<ProgressCallback>,
+        visited: Option<HashSet<String>>,
+    ) -> Result<Vec<InstalledAddon>, AddonError> {
+        self.apply_with_dependencies(
+            inst,
+            addons.to_vec(),
+            prepared,
+            channel,
+            on_progress,
+            visited.unwrap_or_default(),
+        )
+        .await
+    }
+
+    async fn apply_with_dependencies(
+        &self,
+        inst: &WowInstallation,
+        addons: Vec<InstalledAddon>,
+        prepared: PreparedInstall,
+        channel: Option<ReleaseChannel>,
+        on_progress: Option<ProgressCallback>,
+        mut visited: HashSet<String>,
+    ) -> Result<Vec<InstalledAddon>, AddonError> {
+        visited.insert(prepared.remote.key());
+        let (mut result, dependencies) = self
+            .apply_one(inst, &addons, prepared, channel, on_progress.clone())
+            .await?;
+        // Reverse the push order so pop() processes dependencies depth-first
+        // in their declared order, just like recursive Dart install calls.
+        let mut pending: Vec<Dependency> = dependencies.into_iter().rev().collect();
+        while let Some(dependency) = pending.pop() {
+            let key = format!("{}:{}", dependency.source.name(), dependency.id);
+            if visited.contains(&key)
+                || result
+                    .iter()
+                    .any(|addon| addon.remote_key().as_deref() == Some(key.as_str()))
+            {
+                continue;
+            }
+            let registry = self.registry();
+            let Some(source) = registry.get(dependency.source).cloned() else {
+                continue;
+            };
+            let Ok(Some(remote)) = source.get_by_id(&dependency.id, inst.flavor).await else {
+                continue;
+            };
+            let Some(release) = remote.latest_for(dependency.channel).cloned() else {
+                continue;
+            };
+            let Ok(prepared) = self.prepare(inst, &remote, &release, None).await else {
+                continue;
+            };
+            visited.insert(key);
+            let Ok((new_result, new_dependencies)) = self
+                .apply_one(inst, &result, prepared, Some(dependency.channel), None)
+                .await
+            else {
+                // A dependency failure must not discard the main addon or
+                // previously installed dependencies.
+                continue;
+            };
+            result = new_result;
+            pending.extend(new_dependencies.into_iter().rev());
+        }
+        report(&on_progress, 1.0);
+        Ok(result)
+    }
+
+    async fn apply_one(
+        &self,
+        inst: &WowInstallation,
+        addons: &[InstalledAddon],
+        prepared: PreparedInstall,
+        channel: Option<ReleaseChannel>,
+        on_progress: Option<ProgressCallback>,
+    ) -> Result<(Vec<InstalledAddon>, Vec<Dependency>), AddonError> {
+        let result = self
+            .apply_one_inner(inst, addons, &prepared, channel, on_progress)
+            .await;
+        prepared.discard().await;
+        result
+    }
+
+    async fn apply_one_inner(
+        &self,
+        inst: &WowInstallation,
+        addons: &[InstalledAddon],
+        prepared: &PreparedInstall,
+        channel: Option<ReleaseChannel>,
+        on_progress: Option<ProgressCallback>,
+    ) -> Result<(Vec<InstalledAddon>, Vec<Dependency>), AddonError> {
+        let remote = &prepared.remote;
+        let release = &prepared.release;
+        let addons_path = inst.addons_path();
+        tokio::fs::create_dir_all(&addons_path).await?;
+        let existing = addons
+            .iter()
+            .find(|addon| addon.remote_key().as_deref() == Some(remote.key().as_str()))
+            .cloned();
+        let new_names: Vec<String> = prepared
+            .folders
+            .iter()
+            .map(|path| {
+                path.file_name()
+                    .unwrap_or_else(|| path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        let new_lower: HashSet<String> = new_names.iter().map(|name| name.to_lowercase()).collect();
+        let mut seen = HashSet::new();
+        let mut to_delete = Vec::new();
+        for name in new_names.iter().chain(
+            existing
+                .as_ref()
+                .map(|addon| addon.folders.as_slice())
+                .unwrap_or(&[]),
+        ) {
+            if seen.insert(name.clone()) {
+                to_delete.push(name.clone());
+            }
+        }
+        for name in to_delete {
+            remove_path(&addons_path.join(name)).await?;
+        }
+        for folder in &prepared.folders {
+            let name = folder
+                .file_name()
+                .unwrap_or_else(|| folder.as_os_str())
+                .to_string_lossy()
+                .into_owned();
+            move_directory(folder, &addons_path.join(name)).await?;
+        }
+        report(&on_progress, 0.95);
+
+        let effective_channel = channel
+            .or_else(|| existing.as_ref().map(|addon| addon.channel))
+            .unwrap_or_else(|| (self.default_channel)());
+        let installed = InstalledAddon {
+            id: existing
+                .as_ref()
+                .map(|addon| addon.id.clone())
+                .unwrap_or_else(new_id),
+            manual_source: existing
+                .as_ref()
+                .map(|addon| addon.manual_source)
+                .unwrap_or(false),
+            alternatives: existing
+                .as_ref()
+                .map(|addon| addon.alternatives.clone())
+                .unwrap_or_default(),
+            alternatives_checked_at: existing
+                .as_ref()
+                .and_then(|addon| addon.alternatives_checked_at.clone()),
+            name: remote.name.clone(),
+            folders: order_folders(
+                &new_names,
+                existing
+                    .as_ref()
+                    .and_then(|addon| addon.folders.first())
+                    .map(String::as_str),
+            ),
+            source: Some(remote.source),
+            external_id: Some(remote.external_id.clone()),
+            author: remote.author.clone(),
+            summary: remote.summary.clone(),
+            thumbnail_url: remote.thumbnail_url.clone(),
+            website_url: remote.website_url.clone(),
+            installed_version: Some(release.version.clone()),
+            installed_release_id: Some(release.id.clone()),
+            installed_at: Some(format_flutter(chrono::Local::now().naive_local(), false)),
+            downloads_allowed: remote.downloads_allowed,
+            channel: effective_channel,
+            auto_update: existing
+                .as_ref()
+                .map(|addon| addon.auto_update)
+                .unwrap_or(true),
+            pinned: false,
+            ignored: existing
+                .as_ref()
+                .map(|addon| addon.ignored)
+                .unwrap_or(false),
+            external: false,
+            latest_release: Some(release.clone()),
+            interfaces: release.interfaces.clone(),
+        };
+        let mut result = Vec::new();
+        for addon in addons {
+            if addon.id == installed.id {
+                continue;
+            }
+            let mut addon = addon.clone();
+            addon
+                .folders
+                .retain(|folder| !new_lower.contains(&folder.to_lowercase()));
+            if !addon.folders.is_empty() {
+                result.push(addon);
+            }
+        }
+        result.push(installed);
+        result.sort_by_key(|addon| addon.name.to_lowercase());
+        let dependencies = release
+            .dependencies
+            .iter()
+            .map(|id| Dependency {
+                source: remote.source,
+                id: id.clone(),
+                channel: effective_channel,
+            })
+            .collect();
+        Ok((result, dependencies))
+    }
+
+    /// Fetch fresh release data and install it, or only mark an already
+    /// installed release as up to date.
+    pub async fn update(
+        &self,
+        inst: &WowInstallation,
+        addons: &[InstalledAddon],
+        addon: &InstalledAddon,
+        on_progress: Option<ProgressCallback>,
+        force: bool,
+    ) -> Result<Vec<InstalledAddon>, AddonError> {
+        let plan = self.plan_update(inst, addon, force).await?;
+        if plan.up_to_date {
+            return Ok(self.mark_up_to_date(addons, addon, &plan.release));
+        }
+        self.install(
+            inst,
+            addons,
+            &plan.remote,
+            &plan.release,
+            Some(addon.channel),
+            on_progress,
+            None,
+        )
+        .await
+    }
+}
+
+async fn extract_async(
+    zip: PathBuf,
+    out_dir: PathBuf,
+    addon_name: String,
+) -> Result<Vec<PathBuf>, AddonError> {
+    match tokio::task::spawn_blocking(move || extract_addon_archive(&zip, &out_dir)).await {
+        Ok(Ok(folders)) => Ok(folders),
+        Ok(Err(ArchiveError::NoAddonFolders)) => Err(AddonError::Message(format!(
+            "{addon_name}: Archiv enthält keine Addon-Ordner."
+        ))),
+        Ok(Err(error)) => Err(AddonError::Archive(error)),
+        Err(error) => Err(AddonError::Io(std::io::Error::other(format!(
+            "archive task failed: {error}"
+        )))),
+    }
+}
+
+async fn discard_staging(staging: &Path) {
+    if tokio::fs::metadata(staging).await.is_ok() {
+        let _ = tokio::fs::remove_dir_all(staging).await;
+    }
+    let Some(root) = staging.parent() else {
+        return;
+    };
+    let Ok(mut entries) = tokio::fs::read_dir(root).await else {
+        return;
+    };
+    if matches!(entries.next_entry().await, Ok(None)) {
+        let _ = tokio::fs::remove_dir(root).await;
+    }
+}
+
+fn report(callback: &Option<ProgressCallback>, value: f64) {
+    if let Some(callback) = callback {
+        callback(value);
+    }
+}
+
+fn scaled_progress(callback: &Option<ProgressCallback>, factor: f64) -> Option<ProgressCallback> {
+    callback
+        .clone()
+        .map(|callback| Arc::new(move |value| callback(value * factor)) as ProgressCallback)
+}
+
+async fn remove_path(path: &Path) -> std::io::Result<()> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            tokio::fs::remove_dir_all(path).await
+        }
+        Ok(_) => tokio::fs::remove_file(path).await,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+async fn move_directory(from: &Path, to: &Path) -> std::io::Result<()> {
+    if tokio::fs::rename(from, to).await.is_ok() {
+        return Ok(());
+    }
+    let from = from.to_path_buf();
+    let to = to.to_path_buf();
+    tokio::task::spawn_blocking(move || copy_directory_sync(&from, &to))
+        .await
+        .map_err(|error| std::io::Error::other(format!("copy task failed: {error}")))?
+}
+
+fn copy_directory_sync(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let metadata = std::fs::metadata(entry.path())?;
+        let target = to.join(entry.file_name());
+        if metadata.is_dir() {
+            copy_directory_sync(&entry.path(), &target)?;
+        } else if metadata.is_file() {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
 }
 
 fn claim(remaining: &mut Vec<AddonFolder>, folder_names: &[String]) -> Vec<String> {

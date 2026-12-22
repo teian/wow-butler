@@ -1,0 +1,396 @@
+use std::collections::HashMap;
+use std::io::{Cursor, Write};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use url::Url;
+use wiremock::matchers::{header, header_regex, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+use wow_butler_core::models::{
+    AddonAlternative, AddonFolder, AddonRelease, AddonSourceId, AppSettings, GameFlavor,
+    InstalledAddon, ReleaseChannel, RemoteAddon, WowClientType, WowInstallation,
+};
+use wow_butler_services::addon_service::{AddonService, ProgressCallback};
+use wow_butler_sources::addon_source::{AddonMatch, AddonSource, SourceResult};
+use wow_butler_sources::curseforge_source::CurseForgeSource;
+use wow_butler_sources::{ApiClient, SharedSource, SourceRegistry};
+
+#[derive(Clone)]
+struct InstallSource {
+    id: AddonSourceId,
+    by_id: HashMap<String, RemoteAddon>,
+}
+
+impl InstallSource {
+    fn new() -> Self {
+        Self {
+            id: AddonSourceId::CurseForge,
+            by_id: HashMap::new(),
+        }
+    }
+}
+
+#[async_trait]
+impl AddonSource for InstallSource {
+    fn id(&self) -> AddonSourceId {
+        self.id
+    }
+
+    async fn featured(&self, _flavor: GameFlavor) -> SourceResult<Vec<RemoteAddon>> {
+        Ok(Vec::new())
+    }
+
+    async fn search(&self, _query: &str, _flavor: GameFlavor) -> SourceResult<Vec<RemoteAddon>> {
+        Ok(Vec::new())
+    }
+
+    async fn get_by_id(
+        &self,
+        external_id: &str,
+        _flavor: GameFlavor,
+    ) -> SourceResult<Option<RemoteAddon>> {
+        Ok(self.by_id.get(external_id).cloned())
+    }
+
+    async fn get_many(
+        &self,
+        ids: &[String],
+        _flavor: GameFlavor,
+    ) -> SourceResult<Vec<RemoteAddon>> {
+        Ok(ids
+            .iter()
+            .filter_map(|id| self.by_id.get(id).cloned())
+            .collect())
+    }
+
+    async fn match_folders(
+        &self,
+        _folders: &[AddonFolder],
+        _flavor: GameFlavor,
+    ) -> SourceResult<Vec<AddonMatch>> {
+        Ok(Vec::new())
+    }
+}
+
+fn registry(source: SharedSource) -> SourceRegistry {
+    let settings = AppSettings {
+        source_priority: vec![source.id()],
+        ..Default::default()
+    };
+    SourceRegistry::new(&settings, HashMap::from([(source.id(), source)])).unwrap()
+}
+
+fn service_with_api(api: ApiClient, registry: SourceRegistry) -> AddonService {
+    AddonService::new(
+        api,
+        move || registry.clone(),
+        || ReleaseChannel::Stable,
+        || false,
+    )
+}
+
+fn service(registry: SourceRegistry) -> AddonService {
+    service_with_api(ApiClient::new(), registry)
+}
+
+fn installation(temp: &tempfile::TempDir) -> WowInstallation {
+    WowInstallation {
+        id: "0123456789abcdef".to_string(),
+        label: "Test".to_string(),
+        client_path: temp.path().to_string_lossy().into_owned(),
+        client_type: WowClientType::Retail,
+        flavor: GameFlavor::Retail,
+        game_version: None,
+    }
+}
+
+fn remote(id: &str, name: &str, download_url: String) -> RemoteAddon {
+    RemoteAddon {
+        source: AddonSourceId::CurseForge,
+        external_id: id.to_string(),
+        name: name.to_string(),
+        author: Some("Author".to_string()),
+        downloads_allowed: true,
+        releases: vec![AddonRelease {
+            id: format!("{id}-release"),
+            version: "1.0".to_string(),
+            channel: ReleaseChannel::Stable,
+            download_url,
+            interfaces: vec![110200],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+fn zip_bytes(entries: &[(&str, &str)]) -> Vec<u8> {
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for (name, content) in entries {
+        writer.start_file(*name, options).unwrap();
+        writer.write_all(content.as_bytes()).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+fn write_zip(path: &std::path::Path, entries: &[(&str, &str)]) {
+    std::fs::write(path, zip_bytes(entries)).unwrap();
+}
+
+fn progress() -> (ProgressCallback, Arc<Mutex<Vec<f64>>>) {
+    let values = Arc::new(Mutex::new(Vec::new()));
+    let callback_values = values.clone();
+    let callback: ProgressCallback = Arc::new(move |value| {
+        callback_values.lock().unwrap().push(value);
+    });
+    (callback, values)
+}
+
+#[tokio::test]
+async fn local_prepare_apply_preserves_records_and_cleans_staging() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let addons = inst.addons_path();
+    std::fs::create_dir_all(addons.join("Foo")).unwrap();
+    std::fs::create_dir_all(addons.join("Foo_Options")).unwrap();
+    std::fs::create_dir_all(addons.join("Other")).unwrap();
+    std::fs::write(addons.join("Foo/old.lua"), "old").unwrap();
+    std::fs::write(addons.join("Other/keep.lua"), "keep").unwrap();
+    let archive = temp.path().join("local.zip");
+    write_zip(
+        &archive,
+        &[
+            ("Foo/Foo.toc", "## Title: Foo\n"),
+            ("Foo/new.lua", "new"),
+            ("Foo_Options/Foo_Options.toc", "## Title: Options\n"),
+        ],
+    );
+    let remote = remote("7", "Foo", String::new());
+    let mut release = remote.releases[0].clone();
+    release.id = "new".to_string();
+    release.version = "2.0".to_string();
+    release.download_url.clear();
+    let existing = InstalledAddon {
+        id: "stable".to_string(),
+        name: "Foo".to_string(),
+        folders: vec!["Foo".to_string(), "Foo_Options".to_string()],
+        source: Some(AddonSourceId::CurseForge),
+        external_id: Some("7".to_string()),
+        channel: ReleaseChannel::Beta,
+        auto_update: false,
+        ignored: true,
+        pinned: true,
+        manual_source: true,
+        alternatives: vec![AddonAlternative {
+            source: AddonSourceId::Wago,
+            external_id: "99".to_string(),
+            name: "Foo".to_string(),
+            downloads_allowed: true,
+        }],
+        installed_at: Some("2020-01-01T00:00:00.000".to_string()),
+        ..Default::default()
+    };
+    let other = InstalledAddon {
+        id: "other".to_string(),
+        name: "Other".to_string(),
+        folders: vec!["Other".to_string()],
+        ..Default::default()
+    };
+    let service = service(registry(Arc::new(InstallSource::new())));
+    let (callback, values) = progress();
+
+    let prepared = service
+        .prepare_file(&inst, &remote, &release, &archive, Some(callback.clone()))
+        .await
+        .unwrap();
+    assert!(prepared.staging_path().exists());
+    assert_eq!(prepared.folders().len(), 2);
+    let result = service
+        .apply(
+            &inst,
+            &[existing, other],
+            prepared,
+            None,
+            Some(callback),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let installed = result.iter().find(|addon| addon.id == "stable").unwrap();
+    assert_eq!(installed.channel, ReleaseChannel::Beta);
+    assert!(!installed.auto_update && installed.ignored && installed.manual_source);
+    assert!(!installed.pinned);
+    assert_eq!(installed.alternatives.len(), 1);
+    assert_eq!(installed.installed_version.as_deref(), Some("2.0"));
+    assert_eq!(installed.installed_release_id.as_deref(), Some("new"));
+    assert_eq!(installed.folders.first().map(String::as_str), Some("Foo"));
+    assert_ne!(
+        installed.installed_at.as_deref(),
+        Some("2020-01-01T00:00:00.000")
+    );
+    assert!(addons.join("Foo/new.lua").exists());
+    assert!(!addons.join("Foo/old.lua").exists());
+    assert!(addons.join("Other/keep.lua").exists());
+    assert!(!inst.interface_path().join(".wow-butler-staging").exists());
+    let values = values.lock().unwrap();
+    for expected in [0.8, 0.85, 0.95, 1.0] {
+        assert!(values.contains(&expected), "missing progress {expected}");
+    }
+}
+
+#[tokio::test]
+async fn prepare_retries_download_with_the_second_user_agent() {
+    let server = MockServer::start().await;
+    let api = ApiClient::new();
+    let curseforge = CurseForgeSource::with_base_url(
+        api.clone(),
+        Some("synthetic-key".to_string()),
+        Url::parse(&server.uri()).unwrap(),
+    );
+    let service = service_with_api(api, registry(Arc::new(curseforge)));
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let archive = zip_bytes(&[("Foo/Foo.toc", "## Title: Foo\n")]);
+    let fresh_url = format!("{}/cdn.zip", server.uri());
+    Mock::given(method("GET"))
+        .and(path("/v1/mods/42/files/1234/download-url"))
+        .and(header("x-api-key", "synthetic-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": fresh_url
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cdn.zip"))
+        .and(header_regex("user-agent", "^Mozilla/5\\.0 "))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cdn.zip"))
+        .and(header_regex("user-agent", "^WowUp-Client/2\\.25\\.4 "))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(archive))
+        .mount(&server)
+        .await;
+    let remote = remote("42", "Foo", format!("{}/fallback.zip", server.uri()));
+    let mut release = remote.releases[0].clone();
+    release.id = "1234".to_string();
+
+    let prepared = service
+        .prepare(&inst, &remote, &release, None)
+        .await
+        .unwrap();
+    assert_eq!(prepared.folders().len(), 1);
+    let requests = server.received_requests().await.unwrap();
+    let cdn: Vec<_> = requests
+        .iter()
+        .filter(|request| request.url.path() == "/cdn.zip")
+        .collect();
+    assert_eq!(cdn.len(), 2);
+    assert_eq!(
+        cdn[0].headers["user-agent"],
+        CurseForgeSource::BROWSER_USER_AGENT
+    );
+    assert_eq!(
+        cdn[1].headers["user-agent"],
+        CurseForgeSource::wowup_cf_user_agent()
+    );
+    prepared.discard().await;
+    assert!(!inst.interface_path().join(".wow-butler-staging").exists());
+}
+
+#[tokio::test]
+async fn install_processes_dependencies_and_contains_failures() {
+    let server = MockServer::start().await;
+    for (route, folder) in [("/main.zip", "Main"), ("/dep.zip", "Dep")] {
+        let body = zip_bytes(&[(
+            &format!("{folder}/{folder}.toc"),
+            &format!("## Title: {folder}\n"),
+        )]);
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/bad.zip"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let mut source = InstallSource::new();
+    source.by_id.insert(
+        "dep".to_string(),
+        remote("dep", "Dep", format!("{}/dep.zip", server.uri())),
+    );
+    source.by_id.insert(
+        "bad".to_string(),
+        remote("bad", "Bad", format!("{}/bad.zip", server.uri())),
+    );
+    let service = service(registry(Arc::new(source)));
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let mut main = remote("main", "Main", format!("{}/main.zip", server.uri()));
+    main.releases[0].dependencies = vec!["dep".to_string(), "bad".to_string(), "dep".to_string()];
+    let release = main.releases[0].clone();
+
+    let result = service
+        .install(&inst, &[], &main, &release, None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(result.len(), 2);
+    assert!(result.iter().any(|addon| addon.name == "Main"));
+    assert!(result.iter().any(|addon| addon.name == "Dep"));
+    assert!(!result.iter().any(|addon| addon.name == "Bad"));
+    assert!(inst.addons_path().join("Main/Main.toc").exists());
+    assert!(inst.addons_path().join("Dep/Dep.toc").exists());
+    assert!(!inst.interface_path().join(".wow-butler-staging").exists());
+}
+
+#[tokio::test]
+async fn invalid_archive_cleans_staging_and_reports_german_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let archive = temp.path().join("empty.zip");
+    write_zip(&archive, &[("readme.txt", "not an addon")]);
+    let remote = remote("7", "Foo", String::new());
+    let release = remote.releases[0].clone();
+    let service = service(registry(Arc::new(InstallSource::new())));
+
+    let error = service
+        .prepare_file(&inst, &remote, &release, &archive, None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Foo: Archiv enthält keine Addon-Ordner.");
+    assert!(!inst.interface_path().join(".wow-butler-staging").exists());
+}
+
+#[tokio::test]
+async fn update_marks_an_already_installed_release_without_downloading() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let remote = remote("7", "Foo", "http://127.0.0.1:1/not-used.zip".to_string());
+    let mut source = InstallSource::new();
+    source.by_id.insert("7".to_string(), remote.clone());
+    let service = service(registry(Arc::new(source)));
+    let addon = InstalledAddon {
+        id: "a".to_string(),
+        name: "Foo".to_string(),
+        source: Some(AddonSourceId::CurseForge),
+        external_id: Some("7".to_string()),
+        installed_release_id: Some(remote.releases[0].id.clone()),
+        ..Default::default()
+    };
+
+    let addons = vec![addon.clone()];
+    let result = service
+        .update(&inst, &addons, &addon, None, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        result[0].latest_release.as_ref().unwrap().id,
+        remote.releases[0].id
+    );
+    assert!(!inst.interface_path().join(".wow-butler-staging").exists());
+}
