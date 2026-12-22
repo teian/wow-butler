@@ -64,7 +64,7 @@
 - [x] 6.3 Port ZIP restore (pre-restore snapshot with scope, safe extraction to `.wow-butler-restore`, scoped mirror with WTF temp exclusion, staging cleanup), manifest reading; tests including pre-restore rollback behavior.
 - [x] 6.4 Port Git backup service: git detection/error, `ensureRepo` (init, branch symbolic-ref, `.gitattributes`, `.gitignore`, origin add/set-url), slug/legacy folder migration, mirror with exclusions, `addons.json`/`installation.json`, staging/no-change detection, identity fallback, commit message/outcome, auto push and push error reporting; tests with local bare remotes/temp repos (skip clearly if git absent).
 - [x] 6.5 Port Git history (100 commits, slug/legacy paths), `manifestAt` with legacy fallback, restore (pre-restore commit, `git archive --format=tar`, safe extraction, scoped mirror), legacy slug fallback; tests.
-- [ ] 6.6 Implement backup controller: ZIP/Git run for all/single installation, busy states, activity messages toasts, `lastRunAt` persistence, list/history invalidation, push, restoreZip/restoreGit with manifest adoption and rescan/check, error containment; tests where headless.
+- [x] 6.6 Implement backup controller: ZIP/Git run for all/single installation, busy states, activity messages toasts, `lastRunAt` persistence, list/history invalidation, push, restoreZip/restoreGit with manifest adoption and rescan/check, error containment; tests where headless.
 - [ ] 6.7 Port scheduler due logic (20s startup tick, minute tick, non-overlap, ZIP/Git intervals and enabled/configured checks, update check interval 0=off, auto-update eligibility skipping pinned/ignored/opt-out/website-only) with time-injected tests.
 
 ## 7. GPUI desktop UI
