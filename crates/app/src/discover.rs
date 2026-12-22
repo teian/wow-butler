@@ -15,8 +15,8 @@ use gpui_kit::component::{
 use gpui_kit::*;
 use wow_butler_core::format::format_count;
 use wow_butler_core::models::{
-    AddonCategory, AddonRelease, AddonSourceId, AppSettings, GameFlavor, ReleaseChannel,
-    RemoteAddon, WowInstallation,
+    AddonCategory, AddonRelease, AddonSourceId, AppSettings, GameFlavor, RemoteAddon,
+    WowInstallation,
 };
 use wow_butler_core::strings::WEBSITE_ONLY_MESSAGE;
 use wow_butler_services::{AddonsController, AddonsState};
@@ -27,28 +27,18 @@ use crate::design::{
     progress_with_style, search_input, segmented, small_button, with_tooltip,
 };
 use crate::my_addons::{Thumbnail, remote_source_badge};
-use crate::remote::{format_remote_relative, generation_is_current};
+use crate::remote::{
+    CardActionKind, RemoteWebsite, card_action_kind, format_remote_relative, generation_is_current,
+    install_label, release_to_install,
+};
 use crate::theme::{Accents, FONT_MONO, Tokens};
 
-#[derive(Clone, Debug)]
-pub struct DiscoverWebsite {
-    pub remote: RemoteAddon,
-    pub release: AddonRelease,
-}
+pub type DiscoverWebsite = RemoteWebsite;
 
 #[derive(Clone, Debug)]
 pub enum DiscoverEvent {
     OpenRemote(Box<RemoteAddon>),
     OpenWebsite(Box<DiscoverWebsite>),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CardActionKind {
-    Progress,
-    Installed,
-    Website,
-    Unavailable,
-    Install,
 }
 
 /// Round-robin merge in source-priority order, with the first occurrence of a
@@ -89,47 +79,6 @@ pub fn visible_results(results: &[RemoteAddon], filter: Option<AddonSourceId>) -
         .filter(|addon| filter.is_none_or(|source| addon.source == source))
         .cloned()
         .collect()
-}
-
-/// Newest release for the default channel, falling back to Alpha when the
-/// default channel has no build.
-pub fn release_to_install(addon: &RemoteAddon, channel: ReleaseChannel) -> Option<AddonRelease> {
-    addon
-        .latest_for(channel)
-        .or_else(|| addon.latest_for(ReleaseChannel::Alpha))
-        .cloned()
-}
-
-/// The website-install spec also treats an empty release URL as website-only.
-pub fn needs_website(addon: &RemoteAddon, release: &AddonRelease) -> bool {
-    !addon.downloads_allowed || release.download_url.trim().is_empty()
-}
-
-fn card_action_kind(
-    addon: &RemoteAddon,
-    release: Option<&AddonRelease>,
-    progress: Option<f64>,
-    installed: bool,
-) -> CardActionKind {
-    if progress.is_some() {
-        CardActionKind::Progress
-    } else if installed {
-        CardActionKind::Installed
-    } else if release.is_some_and(|release| needs_website(addon, release)) {
-        CardActionKind::Website
-    } else if release.is_none() {
-        CardActionKind::Unavailable
-    } else {
-        CardActionKind::Install
-    }
-}
-
-pub fn install_label(release: &AddonRelease) -> String {
-    if release.channel == ReleaseChannel::Stable {
-        "Installieren".to_string()
-    } else {
-        format!("Installieren ({})", release.channel.label())
-    }
 }
 
 pub fn discover_subtitle(installation: &WowInstallation) -> String {
@@ -919,11 +868,13 @@ impl Render for DiscoverPage {
 #[cfg(test)]
 mod tests {
     use super::{
-        CardActionKind, browse_all, card_action_kind, discover_meta, discover_subtitle,
-        effective_query, install_label, interleave, needs_website, release_to_install,
+        browse_all, discover_meta, discover_subtitle, effective_query, interleave,
         source_configuration_changed, source_problem, visible_results,
     };
-    use crate::remote::generation_is_current;
+    use crate::remote::{
+        CardActionKind, card_action_kind, generation_is_current, install_label, needs_website,
+        release_to_install,
+    };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use wow_butler_core::datetime::parse_naive;

@@ -23,6 +23,8 @@ use crate::design::{
 };
 use crate::discover::{DiscoverContext, DiscoverEvent, DiscoverPage, DiscoverWebsite};
 use crate::my_addons::{MyAddonsEvent, MyAddonsPage};
+use crate::remote::RemoteDetailsCache;
+use crate::remote_detail::{RemoteDetailEvent, RemoteDetailPage};
 use crate::runtime::{AppServices, AppState, AppView, InitError};
 use crate::shell::{
     installation_version, is_onboarding, queue_stage_style, queue_summary, shell_color,
@@ -70,6 +72,9 @@ pub struct Root {
     detail_addon_id: Option<String>,
     detail_remote_key: Option<String>,
     _detail_subscription: Option<Subscription>,
+    remote_detail_page: Option<Entity<RemoteDetailPage>>,
+    remote_details_cache: RemoteDetailsCache,
+    _remote_detail_subscription: Option<Subscription>,
     queue_expanded: bool,
     _activity_task: Option<Task<()>>,
     _controller_update_task: Option<Task<()>>,
@@ -107,6 +112,9 @@ impl Root {
             detail_addon_id: None,
             detail_remote_key: None,
             _detail_subscription: None,
+            remote_detail_page: None,
+            remote_details_cache: RemoteDetailsCache::default(),
+            _remote_detail_subscription: None,
             queue_expanded: true,
             _activity_task: None,
             _controller_update_task: None,
@@ -441,6 +449,65 @@ impl Root {
         self.detail_installation_id = Some(installation.id);
         self.detail_addon_id = Some(addon_id);
         self.detail_remote_key = remote_key;
+    }
+
+    fn sync_remote_detail_page(&mut self, cx: &mut Context<Self>) {
+        if self.state.view != AppView::BrowseDetail {
+            if let Some(page) = &self.remote_detail_page {
+                page.update(cx, |page, cx| page.clear_remote(cx));
+            }
+            return;
+        }
+        let (Some(installation), Some(controller), Some(services)) = (
+            self.selected_installation(),
+            self.selected_controller().cloned(),
+            self.services.clone(),
+        ) else {
+            return;
+        };
+        let settings = self.state.settings.clone();
+        let remote = self.state.remote.clone();
+        if let Some(page) = self.remote_detail_page.clone() {
+            page.update(cx, |page, cx| {
+                page.set_context(installation, controller, settings, remote, cx);
+            });
+            return;
+        }
+
+        let api = services.api().clone();
+        let cache_dir = crate::paths::cache_dir();
+        let cache = self.remote_details_cache.clone();
+        let page = cx.new(|_| {
+            RemoteDetailPage::new(
+                installation.clone(),
+                controller.clone(),
+                services,
+                settings.clone(),
+                api,
+                cache_dir,
+                cache,
+            )
+        });
+        let subscription = cx.subscribe(&page, |root, _, event, cx| match event {
+            RemoteDetailEvent::Back => root.go(AppView::Browse, cx),
+            RemoteDetailEvent::OpenUrl(url) => root.open_remote_url(url, cx),
+            RemoteDetailEvent::OpenWebsite(request) => root.open_discover_website(request, cx),
+            RemoteDetailEvent::OverlayChanged => cx.notify(),
+        });
+        page.update(cx, |page, cx| {
+            page.set_context(installation, controller, settings, remote, cx);
+        });
+        self.remote_detail_page = Some(page);
+        self._remote_detail_subscription = Some(subscription);
+    }
+
+    fn open_remote_url(&self, url: &str, cx: &mut Context<Self>) {
+        if let Err(error) = crate::platform::open_url(url) {
+            if let Some(services) = &self.services {
+                services.record_error(format!("Website konnte nicht geöffnet werden: {error}"));
+            }
+        }
+        cx.notify();
     }
 
     fn open_remote(&mut self, addon: &RemoteAddon, cx: &mut Context<Self>) {
@@ -833,6 +900,17 @@ impl Root {
         }
         if self.state.view == AppView::Browse {
             if let Some(page) = &self.discover_page {
+                return div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .child(page.clone())
+                    .into_any_element();
+            }
+        }
+        if self.state.view == AppView::BrowseDetail {
+            if let Some(page) = &self.remote_detail_page {
                 return div()
                     .flex_1()
                     .flex()
@@ -1633,6 +1711,7 @@ impl Render for Root {
         self.sync_my_addons_page(window, cx);
         self.sync_discover_page(window, cx);
         self.sync_detail_page(cx);
+        self.sync_remote_detail_page(cx);
         let system_dark = is_system_dark(window);
         let is_dark = self.is_dark(system_dark);
         let tokens = Tokens::for_mode(self.theme_mode, system_dark);
@@ -1646,6 +1725,10 @@ impl Render for Root {
             .as_ref()
             .map(|page| page.read(cx).overlays())
             .unwrap_or((None, None));
+        let remote_lightbox = self
+            .remote_detail_page
+            .as_ref()
+            .and_then(|page| page.read(cx).overlays());
 
         div()
             .relative()
@@ -1666,6 +1749,7 @@ impl Render for Root {
             })
             .children(lightbox)
             .children(assign_dialog)
+            .children(remote_lightbox)
     }
 }
 

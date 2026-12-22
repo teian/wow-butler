@@ -46,19 +46,66 @@ pub fn toggled_zoom(zoom: f32) -> f32 {
     if (zoom - 1.0).abs() < 0.01 { 2.5 } else { 1.0 }
 }
 
+fn lightbox_fit(zoom: f32) -> ScreenshotFit {
+    if (zoom - 1.0).abs() < 0.001 {
+        ScreenshotFit::ScaleDown
+    } else {
+        ScreenshotFit::Contain
+    }
+}
+
+fn scroll_zoom_factor(delta: ScrollDelta) -> f32 {
+    // GPUI reports positive Y for wheel-up and negative Y for wheel-down.
+    let factor = match delta {
+        ScrollDelta::Pixels(point) => 1.0 + f32::from(point.y) / 1200.0,
+        ScrollDelta::Lines(point) => 1.0 + point.y * 0.1,
+    };
+    factor.clamp(0.5, 2.0)
+}
+
+fn pan_limit(viewport: f32, zoom: f32) -> f32 {
+    (viewport * (zoom - 1.0) / 2.0).max(0.0)
+}
+
+fn clamp_pan_value(pan: f32, viewport: f32, zoom: f32) -> f32 {
+    let limit = pan_limit(viewport, zoom);
+    pan.clamp(-limit, limit)
+}
+
+fn zoom_offset(viewport: f32, scaled: f32, pan: f32) -> f32 {
+    (viewport - scaled) / 2.0 + pan
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScreenshotFit {
+    Cover,
+    ScaleDown,
+    Contain,
+}
+
+impl ScreenshotFit {
+    fn object_fit(self) -> ObjectFit {
+        match self {
+            Self::Cover => ObjectFit::Cover,
+            Self::ScaleDown => ObjectFit::ScaleDown,
+            Self::Contain => ObjectFit::Contain,
+        }
+    }
+}
+
 /// One decoded network image. The fallback label remains visible while the
 /// request is in flight and when decoding fails, matching Flutter's _Shot.
 pub struct Screenshot {
     label: String,
     image: Option<Arc<Image>>,
-    cover: bool,
+    fit: ScreenshotFit,
 }
 
 impl Screenshot {
     fn new(
         url: String,
         label: String,
-        cover: bool,
+        fit: ScreenshotFit,
         api: ApiClient,
         cache_dir: PathBuf,
         cx: &mut Context<Self>,
@@ -66,7 +113,7 @@ impl Screenshot {
         let this = Self {
             label,
             image: None,
-            cover,
+            fit,
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         crate::app::runtime().spawn(async move {
@@ -84,6 +131,13 @@ impl Screenshot {
         .detach();
         this
     }
+
+    fn set_fit(&mut self, fit: ScreenshotFit, cx: &mut Context<Self>) {
+        if self.fit != fit {
+            self.fit = fit;
+            cx.notify();
+        }
+    }
 }
 
 impl Render for Screenshot {
@@ -97,16 +151,16 @@ impl Render for Screenshot {
             .child(if let Some(image) = &self.image {
                 img(ImageSource::Image(image.clone()))
                     .size_full()
-                    .object_fit(if self.cover {
-                        ObjectFit::Cover
-                    } else {
-                        ObjectFit::ScaleDown
-                    })
+                    .object_fit(self.fit.object_fit())
                     .into_any_element()
             } else {
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(if self.cover { 11.0 } else { 12.0 }))
+                    .text_size(px(if self.fit == ScreenshotFit::Cover {
+                        11.0
+                    } else {
+                        12.0
+                    }))
                     .text_color(tokens.muted)
                     .child(self.label.clone())
                     .into_any_element()
@@ -175,7 +229,20 @@ impl ScreenshotGallery {
         window.use_keyed_state(
             format!("addon-screenshot-{cover}-{index}-{url}"),
             cx,
-            |_, cx| Screenshot::new(url, label, cover, api, cache_dir, cx),
+            |_, cx| {
+                Screenshot::new(
+                    url,
+                    label,
+                    if cover {
+                        ScreenshotFit::Cover
+                    } else {
+                        ScreenshotFit::ScaleDown
+                    },
+                    api,
+                    cache_dir,
+                    cx,
+                )
+            },
         )
     }
 
@@ -315,6 +382,8 @@ pub struct ScreenshotLightbox {
     zoom: f32,
     pan_x: f32,
     pan_y: f32,
+    viewport_width: f32,
+    viewport_height: f32,
     drag_origin: Option<(f32, f32, f32, f32)>,
     api: ApiClient,
     cache_dir: PathBuf,
@@ -340,6 +409,8 @@ impl ScreenshotLightbox {
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
+            viewport_width: 0.0,
+            viewport_height: 0.0,
             drag_origin: None,
             api,
             cache_dir,
@@ -364,12 +435,18 @@ impl ScreenshotLightbox {
         self.drag_origin = None;
     }
 
+    fn clamp_pan(&mut self) {
+        self.pan_x = clamp_pan_value(self.pan_x, self.viewport_width, self.zoom);
+        self.pan_y = clamp_pan_value(self.pan_y, self.viewport_height, self.zoom);
+    }
+
     fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         self.zoom = clamp_zoom(zoom);
         if self.zoom == 1.0 {
             self.pan_x = 0.0;
             self.pan_y = 0.0;
         }
+        self.clamp_pan();
         cx.notify();
     }
 
@@ -382,9 +459,12 @@ impl ScreenshotLightbox {
         let label = "Screenshot konnte nicht geladen werden".to_string();
         let api = self.api.clone();
         let cache_dir = self.cache_dir.clone();
-        window.use_keyed_state(format!("lightbox-{url}"), cx, |_, cx| {
-            Screenshot::new(url, label, false, api, cache_dir, cx)
-        })
+        let fit = lightbox_fit(self.zoom);
+        let shot = window.use_keyed_state(format!("lightbox-{url}"), cx, |_, cx| {
+            Screenshot::new(url, label, fit, api, cache_dir, cx)
+        });
+        shot.update(cx, |this, cx| this.set_fit(fit, cx));
+        shot
     }
 
     fn arrow(
@@ -420,10 +500,15 @@ impl Render for ScreenshotLightbox {
             return div().into_any_element();
         }
         self.index = wrapped_index(self.index as isize, len);
+        self.viewport_width = (f32::from(window.viewport_size().width) - 96.0).max(1.0);
+        self.viewport_height = (f32::from(window.viewport_size().height) - 96.0).max(1.0);
+        self.clamp_pan();
         let shot = self.shot(window, cx);
         let zoom = self.zoom;
-        let pan_x = self.pan_x;
-        let pan_y = self.pan_y;
+        let image_width = self.viewport_width * zoom;
+        let image_height = self.viewport_height * zoom;
+        let offset_x = zoom_offset(self.viewport_width, image_width, self.pan_x);
+        let offset_y = zoom_offset(self.viewport_height, image_height, self.pan_y);
         div()
             .id("screenshot-lightbox")
             .absolute()
@@ -455,13 +540,11 @@ impl Render for ScreenshotLightbox {
             }))
             .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                let delta = match event.delta {
-                    ScrollDelta::Pixels(point) => -f32::from(point.y) / 120.0,
-                    ScrollDelta::Lines(point) => -point.y * 0.08,
-                };
-                this.set_zoom(this.zoom * (1.0 + delta * 0.12).max(0.5), cx);
+                cx.stop_propagation();
+                this.set_zoom(this.zoom * scroll_zoom_factor(event.delta), cx);
             }))
             .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
+                cx.stop_propagation();
                 this.set_zoom(this.zoom * (1.0 + event.delta), cx);
             }))
             .child(
@@ -501,6 +584,7 @@ impl Render for ScreenshotLightbox {
                             if event.dragging() {
                                 this.pan_x = pan_x + f32::from(event.position.x) - start_x;
                                 this.pan_y = pan_y + f32::from(event.position.y) - start_y;
+                                this.clamp_pan();
                                 cx.notify();
                             } else {
                                 this.drag_origin = None;
@@ -511,10 +595,10 @@ impl Render for ScreenshotLightbox {
                         div()
                             .id("lightbox-image")
                             .absolute()
-                            .left(px(pan_x))
-                            .top(px(pan_y))
-                            .w(relative(zoom))
-                            .h(relative(zoom))
+                            .left(px(offset_x))
+                            .top(px(offset_y))
+                            .w(px(image_width))
+                            .h(px(image_height))
                             .on_click(|_, _, cx| cx.stop_propagation())
                             .child(shot),
                     ),
@@ -715,6 +799,15 @@ pub fn compatibility_clients(
     current_flavor: GameFlavor,
     flavors: Option<&[GameFlavor]>,
 ) -> Vec<(WowInstallation, bool)> {
+    compatibility_clients_with_support(installations, current_flavor, flavors, true)
+}
+
+pub fn compatibility_clients_with_support(
+    installations: &[WowInstallation],
+    current_flavor: GameFlavor,
+    flavors: Option<&[GameFlavor]>,
+    current_supported: bool,
+) -> Vec<(WowInstallation, bool)> {
     let mut seen = HashSet::new();
     let mut clients: Vec<(WowInstallation, bool)> = installations
         .iter()
@@ -726,9 +819,10 @@ pub fn compatibility_clients(
             ))
         })
         .map(|installation| {
-            let supported = flavors.map_or(installation.flavor == current_flavor, |flavors| {
-                flavors.contains(&installation.flavor)
-            });
+            let supported = flavors.map_or(
+                installation.flavor == current_flavor && current_supported,
+                |flavors| flavors.contains(&installation.flavor),
+            );
             (installation.clone(), supported)
         })
         .collect();
@@ -742,9 +836,24 @@ pub fn compatibility_card(
     flavors: Option<&[GameFlavor]>,
     cx: &App,
 ) -> AnyElement {
+    compatibility_card_with_support(installations, current_flavor, flavors, true, cx)
+}
+
+pub fn compatibility_card_with_support(
+    installations: &[WowInstallation],
+    current_flavor: GameFlavor,
+    flavors: Option<&[GameFlavor]>,
+    current_supported: bool,
+    cx: &App,
+) -> AnyElement {
     let tokens = current_design(cx).tokens;
     let accents = Accents::new();
-    let clients = compatibility_clients(installations, current_flavor, flavors);
+    let clients = compatibility_clients_with_support(
+        installations,
+        current_flavor,
+        flavors,
+        current_supported,
+    );
     let mut chips = div().flex().flex_wrap().gap(px(6.0));
     for (installation, supported) in clients {
         chips = chips.child(
@@ -798,9 +907,13 @@ mod tests {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
-    use super::{clamp_zoom, compatibility_clients, toggled_zoom, wrapped_index};
+    use super::{
+        ScreenshotFit, clamp_pan_value, clamp_zoom, compatibility_clients,
+        compatibility_clients_with_support, lightbox_fit, pan_limit, scroll_zoom_factor,
+        toggled_zoom, wrapped_index, zoom_offset,
+    };
     use crate::my_addons::load_thumbnail;
-    use gpui_kit::ImageFormat;
+    use gpui_kit::{ImageFormat, ScrollDelta, point, px};
     use wow_butler_core::models::{GameFlavor, WowClientType, WowInstallation};
     use wow_butler_sources::ApiClient;
 
@@ -833,6 +946,38 @@ mod tests {
     }
 
     #[test]
+    fn lightbox_fit_only_switches_to_contain_when_zoomed() {
+        assert_eq!(lightbox_fit(1.0), ScreenshotFit::ScaleDown);
+        assert_eq!(lightbox_fit(1.0001), ScreenshotFit::ScaleDown);
+        assert_eq!(lightbox_fit(1.01), ScreenshotFit::Contain);
+        assert_eq!(lightbox_fit(2.5), ScreenshotFit::Contain);
+    }
+
+    #[test]
+    fn scroll_zoom_has_consistent_direction_step_and_clamping() {
+        let up = ScrollDelta::Pixels(point(px(0.0), px(120.0)));
+        let down = ScrollDelta::Lines(point(0.0, -1.0));
+        assert!((scroll_zoom_factor(up) - 1.1).abs() < 0.0001);
+        assert!((scroll_zoom_factor(down) - 0.9).abs() < 0.0001);
+        let huge_up = ScrollDelta::Pixels(point(px(0.0), px(100_000.0)));
+        let huge_down = ScrollDelta::Pixels(point(px(0.0), px(-100_000.0)));
+        assert_eq!(scroll_zoom_factor(huge_up), 2.0);
+        assert_eq!(scroll_zoom_factor(huge_down), 0.5);
+    }
+
+    #[test]
+    fn zoom_is_centered_and_pan_is_bounded() {
+        assert_eq!(pan_limit(800.0, 1.0), 0.0);
+        assert_eq!(pan_limit(800.0, 2.5), 600.0);
+        assert_eq!(clamp_pan_value(1000.0, 800.0, 2.5), 600.0);
+        assert_eq!(clamp_pan_value(-1000.0, 800.0, 2.5), -600.0);
+        let offset = zoom_offset(800.0, 2000.0, 0.0);
+        assert_eq!(offset, -600.0);
+        assert_eq!(offset + 2000.0 / 2.0, 400.0);
+        assert_eq!(zoom_offset(800.0, 800.0, 0.0), 0.0);
+    }
+
+    #[test]
     fn compatibility_dedupes_clients_and_sorts_supported_first() {
         let installations = vec![
             installation("Classic", GameFlavor::Vanilla),
@@ -852,6 +997,10 @@ mod tests {
         let unknown = compatibility_clients(&installations, GameFlavor::Retail, None);
         assert!(unknown[0].1);
         assert!(!unknown[1].1);
+        let unsupported =
+            compatibility_clients_with_support(&installations, GameFlavor::Retail, None, false);
+        assert!(!unsupported[0].1);
+        assert!(!unsupported[1].1);
     }
 
     #[tokio::test]

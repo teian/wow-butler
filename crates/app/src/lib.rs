@@ -17,6 +17,7 @@ pub mod my_addons;
 pub mod paths;
 pub mod platform;
 mod remote;
+mod remote_detail;
 pub mod runtime;
 pub mod shell;
 mod theme;

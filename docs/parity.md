@@ -96,7 +96,7 @@ verification required before it counts as at parity.
 ### addon-discovery
 - [~] Multi-source parallel search + interleave + debounce — auto: task 7.7 pure/mock-source tests; manual parity: task 7.17
 - [ ] Categories — auto: task 2.8 (port `addon_category_test`)
-- [ ] Discover + remote/installed detail pages — manual: tasks 7.6/7.7/7.8
+- [~] Discover + remote/installed detail pages — auto: tasks 7.6/7.7/7.8 tests and isolated renders; manual parity: task 7.17
 
 ### website-install
 - [ ] Website-only detection/messaging — auto: task 5.3 + `website_only` tests
@@ -118,6 +118,7 @@ verification required before it counts as at parity.
 - [~] My Addons page — auto: task 7.5 model tests and isolated page render; manual interaction and parity: task 7.17
 - [~] Addon detail page — auto: task 7.6 model/media tests; manual interaction and parity: task 7.17
 - [~] Discover page — auto: task 7.7 pure/mock-source tests and isolated loading/empty/result renders; manual interaction and parity: task 7.17
+- [~] Remote detail page — auto: task 7.8 cache/action tests and isolated detail/loading/error/media renders; manual interaction and parity: task 7.17
 - [ ] System tray + close-to-tray — manual: tasks 1.4, 7.13
 - [ ] Background scheduler — auto: task 6.7 (time-injected)
 - [ ] Native dialogs + external links — manual: tasks 1.5, 7.14
@@ -181,9 +182,35 @@ Task 7.7 notes:
   treated as website-only; Flutter's card relies on the controller error for
   that case. This spec-led difference is intentional.
 - Result cards store the selected `RemoteAddon` in `AppState.remote` and navigate
-  to `BrowseDetail`. The actual remote detail page remains task 7.8.
+  to `BrowseDetail`. Remote detail rendering is implemented in task 7.8.
 - Website-only cards currently open the source's website download URL directly.
   The watched-folder website-install dialog remains task 7.9.
+
+Task 7.8 notes:
+- Remote details are cached per installation id, flavor and remote key until app
+  quit, as required by the spec. Successful fetches insert on the background
+  path even if the originating page closed; errors are not cached and can be
+  retried. Source-configuration changes invalidate the cache and advance an
+  epoch, preventing older in-flight fetches from reinserting stale details. This
+  is deliberate session retention rather than Flutter provider's auto-dispose
+  lifetime.
+- UI completions remain generation-guarded. The back link returns to Discover;
+  install actions share Discover's default-channel→Alpha fallback, progress and
+  installed precedence. Empty release URLs remain website-only per spec.
+- Metadata includes ellipsized long versions, local relative dates, download or
+  GitHub star counts, byte size and game version. Compatibility assumes the
+  current flavor only when the addon has releases and details have not reported
+  a flavor set. Gallery lightboxes are presented by Root over the whole window.
+  They use ScaleDown at 100% and Contain while zoomed, exact viewport-pixel
+  geometry with centered scaling and bounded pan, and GPUI's positive-up /
+  negative-down scroll direction. Scroll propagation is stopped at the lightbox.
+  Real wheel-up and wheel-down captures verified enlargement and return to
+  native size.
+- Verified isolated renders: default header/gallery/metadata, root lightbox,
+  website notice/action, 42% progress, no-screenshots, delayed loading and detail
+  error fallback. Installed-action behavior is covered by shared action tests;
+  a separate installed-window capture was not obtained because KWin refused the
+  focus change.
 
 ### build-packaging
 - [x] Cargo build + pinned toolchain + `Cargo.lock` — auto: task 1.1
