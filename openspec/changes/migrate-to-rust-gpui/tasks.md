@@ -69,7 +69,7 @@
 
 ## 7. GPUI desktop UI
 
-- [ ] 7.1 Implement app initialization: data dir/storage load, settings dedupe, runtime/services registry, initial state/window, selected installation, theme/locale setup, error activity handling.
+- [x] 7.1 Implement app initialization: data dir/storage load, settings dedupe, runtime/services registry, initial state/window, selected installation, theme/locale setup, error activity handling.
 - [ ] 7.2 Implement the design system layer: slate light/dark tokens mapped to gpui-kit theme, fixed accent colors, typography scale (Noto Sans/Mono), spacing/radii, bundled icons/logos, and shared primitives (buttons, inputs, toggles, checkboxes, segmented controls, cards, section headers, pills/badges, progress, notices, confirmation dialogs, menus/tooltips).
 - [ ] 7.3 Implement the shell: 40px custom title bar (logo, title, subtitle, theme toggle, window controls/drag/maximize/minimize/close), dark sidebar (installation selector, nav items with active state/icons/badges), content area, update queue panel, 28px status bar, onboarding override, and `WOW_BUTLER_START_VIEW` support.
 - [ ] 7.4 Implement the in-memory activity log (200 entries, levels/icons/colors, timestamps, cleared on quit/not persisted), toasts (3s/6s), and the "Protokoll" dialog with error count.

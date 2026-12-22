@@ -57,9 +57,21 @@ impl BackupController {
     where
         F: Fn(&WowInstallation) -> AddonsController + Send + Sync + 'static,
     {
+        Self::from_shared_settings(storage, Arc::new(Mutex::new(settings)), addons)
+    }
+
+    /// Construct with the exact settings object shared by the app and scheduler.
+    pub fn from_shared_settings<F>(
+        storage: Storage,
+        settings: Arc<Mutex<AppSettings>>,
+        addons: F,
+    ) -> Self
+    where
+        F: Fn(&WowInstallation) -> AddonsController + Send + Sync + 'static,
+    {
         Self {
             storage,
-            settings: Arc::new(Mutex::new(settings)),
+            settings,
             addons: Arc::new(addons),
             zip: ZipBackupService,
             git: GitBackupService,

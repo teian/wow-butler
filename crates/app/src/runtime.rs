@@ -1,0 +1,289 @@
+//! Application initialization and service composition, independent of GPUI.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use wow_butler_core::models::{AppSettings, AppThemeMode, WowInstallation};
+use wow_butler_services::{
+    AddonService, AddonsController, BackupController, InstallationDetector, InstallationError,
+    InstallationManager, Scheduler, Storage, StorageError,
+};
+use wow_butler_sources::{ApiClient, SourceRegistry, SourceRegistryError};
+
+use crate::activity::ActivityLog;
+
+#[derive(Debug, thiserror::Error)]
+pub enum InitError {
+    #[error(transparent)]
+    Installation(#[from] InstallationError),
+    #[error(transparent)]
+    Registry(#[from] SourceRegistryError),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppView {
+    Installed,
+    Browse,
+    Detail,
+    BrowseDetail,
+    Backups,
+    Settings,
+    Onboarding,
+}
+
+impl AppView {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "installed" => Some(Self::Installed),
+            "browse" => Some(Self::Browse),
+            "detail" => Some(Self::Detail),
+            "browseDetail" => Some(Self::BrowseDetail),
+            "backups" => Some(Self::Backups),
+            "settings" => Some(Self::Settings),
+            "onboarding" => Some(Self::Onboarding),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AppState {
+    pub settings: AppSettings,
+    pub selected_installation_id: Option<String>,
+    pub view: AppView,
+    pub theme_mode: AppThemeMode,
+}
+
+impl AppState {
+    pub fn new(settings: AppSettings) -> Self {
+        let start = std::env::var("WOW_BUTLER_START_VIEW").ok();
+        Self::with_start_view(settings, start.as_deref())
+    }
+
+    pub fn with_start_view(settings: AppSettings, start: Option<&str>) -> Self {
+        let selected_installation_id = settings
+            .selected_installation()
+            .map(|installation| installation.id.clone());
+        let view = start
+            .and_then(AppView::parse)
+            .unwrap_or(if settings.installations.is_empty() {
+                AppView::Onboarding
+            } else {
+                AppView::Installed
+            });
+        let theme_mode = settings.theme_mode;
+        Self {
+            settings,
+            selected_installation_id,
+            view,
+            theme_mode,
+        }
+    }
+}
+
+/// Cloneable composition root. Clones share settings, activity and storage.
+#[derive(Clone)]
+pub struct AppServices {
+    storage: Storage,
+    settings: Arc<Mutex<AppSettings>>,
+    api: ApiClient,
+    addon_service: AddonService,
+    installation_manager: InstallationManager,
+    activity: ActivityLog,
+    state: Arc<Mutex<AppState>>,
+}
+
+impl AppServices {
+    pub async fn initialize(data_dir: PathBuf) -> Result<Self, InitError> {
+        Self::initialize_with_detector(data_dir, InstallationDetector::new()).await
+    }
+
+    pub async fn initialize_with_detector(
+        data_dir: PathBuf,
+        detector: InstallationDetector,
+    ) -> Result<Self, InitError> {
+        let storage = Storage::new(data_dir);
+        let mut settings = storage.load_settings().await;
+        let installation_manager = InstallationManager::new(storage.clone(), detector);
+        installation_manager
+            .dedupe_installations(&mut settings)
+            .await?;
+        let settings = Arc::new(Mutex::new(settings));
+        let api = ApiClient::new();
+
+        let registry_settings = settings.clone();
+        let registry_api = api.clone();
+        let channel_settings = settings.clone();
+        let prefer_settings = settings.clone();
+        let addon_service = AddonService::new(
+            api.clone(),
+            move || registry(&registry_api, &registry_settings.lock().unwrap()),
+            move || channel_settings.lock().unwrap().default_channel,
+            move || prefer_settings.lock().unwrap().prefer_downloadable_source,
+        );
+        let state = AppState::new(settings.lock().unwrap().clone());
+        Ok(Self {
+            storage,
+            settings,
+            api,
+            addon_service,
+            installation_manager,
+            activity: ActivityLog::default(),
+            state: Arc::new(Mutex::new(state)),
+        })
+    }
+
+    pub fn state(&self) -> AppState {
+        self.state.lock().unwrap().clone()
+    }
+
+    pub fn settings(&self) -> AppSettings {
+        self.settings.lock().unwrap().clone()
+    }
+
+    pub fn selected_installation(&self) -> Option<WowInstallation> {
+        self.settings().selected_installation().cloned()
+    }
+
+    pub fn storage(&self) -> &Storage {
+        &self.storage
+    }
+
+    pub fn installation_manager(&self) -> &InstallationManager {
+        &self.installation_manager
+    }
+
+    pub fn activity(&self) -> ActivityLog {
+        self.activity.clone()
+    }
+
+    pub fn record_error(&self, message: impl Into<String>) {
+        self.activity.error(message);
+    }
+
+    /// Mutate and persist shared settings, then refresh derived UI state.
+    pub async fn update_settings(
+        &self,
+        update: impl FnOnce(&mut AppSettings),
+    ) -> Result<(), StorageError> {
+        let updated = {
+            let mut settings = self.settings.lock().unwrap();
+            update(&mut settings);
+            settings.clone()
+        };
+        self.storage.save_settings(&updated).await?;
+        let mut state = self.state.lock().unwrap();
+        state.selected_installation_id = updated
+            .selected_installation()
+            .map(|installation| installation.id.clone());
+        state.theme_mode = updated.theme_mode;
+        if state.view == AppView::Installed && updated.installations.is_empty() {
+            state.view = AppView::Onboarding;
+        }
+        state.settings = updated;
+        Ok(())
+    }
+
+    pub fn addons_controller(&self, inst: &WowInstallation) -> AddonsController {
+        let settings = self.settings.clone();
+        AddonsController::new(
+            inst.clone(),
+            self.addon_service.clone(),
+            self.storage.clone(),
+            move || settings.lock().unwrap().clone(),
+        )
+    }
+
+    pub fn backup_controller(&self) -> BackupController {
+        let services = self.clone();
+        BackupController::from_shared_settings(
+            self.storage.clone(),
+            self.settings.clone(),
+            move |inst| services.addons_controller(inst),
+        )
+    }
+
+    pub fn scheduler(&self, backup: BackupController) -> Scheduler {
+        let services = self.clone();
+        Scheduler::with_system_clock(backup, move |inst| services.addons_controller(inst))
+    }
+
+    /// The API client is shared by dynamically rebuilt source registries.
+    pub fn api(&self) -> &ApiClient {
+        &self.api
+    }
+}
+
+fn registry(api: &ApiClient, settings: &AppSettings) -> SourceRegistry {
+    SourceRegistry::from_settings(api.clone(), settings)
+        .expect("the production registry always contains all six sources")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wow_butler_core::models::{GameFlavor, WowClientType};
+    use wow_butler_services::DetectorPlatform;
+
+    fn installation(id: &str, path: &std::path::Path) -> WowInstallation {
+        WowInstallation {
+            id: id.to_string(),
+            label: "Retail".to_string(),
+            client_path: path.to_string_lossy().into_owned(),
+            client_type: WowClientType::Retail,
+            flavor: GameFlavor::Retail,
+            game_version: None,
+        }
+    }
+
+    #[test]
+    fn start_view_and_selection_fall_back_cleanly() {
+        let settings = AppSettings::default();
+        let state = AppState::with_start_view(settings.clone(), None);
+        assert_eq!(state.view, AppView::Onboarding);
+        assert_eq!(state.selected_installation_id, None);
+        let state = AppState::with_start_view(settings, Some("browse"));
+        assert_eq!(state.view, AppView::Browse);
+        assert_eq!(AppView::parse("browseDetail"), Some(AppView::BrowseDetail));
+        assert_eq!(AppView::parse("invalid"), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn initialization_dedupes_and_shares_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let direct = temp.path().join("direct/_retail_");
+        let linked = temp.path().join("linked/_retail_");
+        std::fs::create_dir_all(&direct).unwrap();
+        std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&direct, &linked).unwrap();
+        let storage = Storage::new(temp.path().join("data"));
+        let settings = AppSettings {
+            installations: vec![installation("a", &direct), installation("b", &linked)],
+            selected_installation_id: Some("b".to_string()),
+            ..Default::default()
+        };
+        storage.save_settings(&settings).await.unwrap();
+        let detector = InstallationDetector::with_platform_and_home(
+            DetectorPlatform::Linux,
+            temp.path().to_path_buf(),
+        );
+        let services = AppServices::initialize_with_detector(temp.path().join("data"), detector)
+            .await
+            .unwrap();
+        let state = services.state();
+        assert_eq!(state.settings.installations.len(), 1);
+        assert_eq!(state.selected_installation_id.as_deref(), Some("b"));
+        assert_eq!(state.view, AppView::Installed);
+
+        services
+            .update_settings(|settings| settings.theme_mode = AppThemeMode::Dark)
+            .await
+            .unwrap();
+        let backup = services.backup_controller();
+        assert_eq!(backup.settings().theme_mode, AppThemeMode::Dark);
+        assert_eq!(services.state().theme_mode, AppThemeMode::Dark);
+        services.record_error("initialization failed");
+        assert_eq!(services.activity().error_count(), 1);
+    }
+}

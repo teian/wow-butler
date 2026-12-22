@@ -7,9 +7,11 @@
 
 extern crate gpui_kit as gpui;
 
+pub mod activity;
 mod app;
 pub mod paths;
 pub mod platform;
+pub mod runtime;
 mod theme;
 
 pub use app::run;
