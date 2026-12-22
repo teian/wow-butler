@@ -822,6 +822,105 @@ fn mark_up_to_date_and_update_state_keep_model_rules() {
     assert!(!InstalledAddon::default().has_update());
 }
 
+#[tokio::test]
+async fn plan_update_uses_fresh_remote_channel_release_and_force_flag() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let mut remote = remote(
+        AddonSourceId::CurseForge,
+        "7",
+        "Fresh remote",
+        "Author",
+        true,
+    );
+    remote.releases = vec![
+        AddonRelease {
+            id: "stable".to_string(),
+            version: "1.0".to_string(),
+            channel: ReleaseChannel::Stable,
+            released_at: Some("2026-01-01T00:00:00.000Z".to_string()),
+            ..Default::default()
+        },
+        AddonRelease {
+            id: "beta".to_string(),
+            version: "2.0".to_string(),
+            channel: ReleaseChannel::Beta,
+            released_at: Some("2026-02-01T00:00:00.000Z".to_string()),
+            ..Default::default()
+        },
+    ];
+    let mut source = MockSource::new(AddonSourceId::CurseForge);
+    source.by_id.insert("7".to_string(), remote);
+    let service = make_service(registry(vec![Arc::new(source)]), false);
+    let addon = InstalledAddon {
+        id: "a".to_string(),
+        name: "Cached".to_string(),
+        source: Some(AddonSourceId::CurseForge),
+        external_id: Some("7".to_string()),
+        channel: ReleaseChannel::Beta,
+        installed_release_id: Some("beta".to_string()),
+        ..Default::default()
+    };
+
+    let plan = service.plan_update(&inst, &addon, false).await.unwrap();
+    assert!(plan.up_to_date);
+    assert_eq!(plan.remote.name, "Fresh remote");
+    assert_eq!(plan.release.id, "beta");
+    let forced = service.plan_update(&inst, &addon, true).await.unwrap();
+    assert!(!forced.up_to_date);
+}
+
+#[tokio::test]
+async fn plan_update_reports_german_unmanaged_unavailable_and_missing_release_errors() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let service = make_service(registry(Vec::new()), false);
+    let local = InstalledAddon {
+        name: "Local".to_string(),
+        ..Default::default()
+    };
+    let error = service.plan_update(&inst, &local, false).await.unwrap_err();
+    assert_eq!(error.to_string(), "Local ist keiner Quelle zugeordnet.");
+
+    let managed = InstalledAddon {
+        name: "Foo".to_string(),
+        source: Some(AddonSourceId::CurseForge),
+        external_id: Some("7".to_string()),
+        ..Default::default()
+    };
+    let mut unavailable = MockSource::new(AddonSourceId::CurseForge);
+    unavailable.unavailable = Some("CurseForge fehlt der Schlüssel".to_string());
+    let service = make_service(registry(vec![Arc::new(unavailable)]), false);
+    let error = service
+        .plan_update(&inst, &managed, false)
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "CurseForge fehlt der Schlüssel");
+
+    let service = make_service(
+        registry(vec![Arc::new(MockSource::new(AddonSourceId::CurseForge))]),
+        false,
+    );
+    let error = service
+        .plan_update(&inst, &managed, false)
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Foo: Keine passende Version für Retail.");
+
+    let mut empty = MockSource::new(AddonSourceId::CurseForge);
+    empty.by_id.insert(
+        "7".to_string(),
+        remote(AddonSourceId::CurseForge, "7", "Foo", "Author", true),
+    );
+    empty.by_id.get_mut("7").unwrap().releases.clear();
+    let service = make_service(registry(vec![Arc::new(empty)]), false);
+    let error = service
+        .plan_update(&inst, &managed, false)
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Foo: Keine passende Version für Retail.");
+}
+
 #[test]
 fn same_addon_normalizes_names_and_requires_a_shared_author_when_known() {
     let addon = InstalledAddon {

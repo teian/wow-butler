@@ -17,7 +17,7 @@ pub mod installation_settings;
 pub mod storage;
 
 pub use addon_scanner::{scan_addon_folders, scan_addon_folders_sync, scan_folder_sync};
-pub use addon_service::{AddonError, AddonService, AddonsResult};
+pub use addon_service::{AddonError, AddonService, AddonsResult, UpdatePlan};
 pub use installation_detector::{DetectorPlatform, InstallationDetector};
 pub use installation_settings::{InstallationError, InstallationManager};
 pub use storage::{Storage, StorageError};

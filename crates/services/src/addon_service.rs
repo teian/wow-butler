@@ -42,6 +42,14 @@ pub struct AddonsResult {
     pub warnings: Vec<String>,
 }
 
+/// A freshly resolved remote and the release an update would install.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UpdatePlan {
+    pub remote: RemoteAddon,
+    pub release: AddonRelease,
+    pub up_to_date: bool,
+}
+
 type SourcesFactory = dyn Fn() -> SourceRegistry + Send + Sync + 'static;
 type ChannelFactory = dyn Fn() -> ReleaseChannel + Send + Sync + 'static;
 type PreferFactory = dyn Fn() -> bool + Send + Sync + 'static;
@@ -452,6 +460,56 @@ impl AddonService {
                 existing
             })
             .collect()
+    }
+
+    /// Resolve fresh source data and the release an update should install.
+    pub async fn plan_update(
+        &self,
+        inst: &WowInstallation,
+        addon: &InstalledAddon,
+        force: bool,
+    ) -> Result<UpdatePlan, AddonError> {
+        if !addon.is_managed() {
+            return Err(AddonError::Message(format!(
+                "{} ist keiner Quelle zugeordnet.",
+                addon.name
+            )));
+        }
+        let source_id = addon.source.unwrap_or(AddonSourceId::CurseForge);
+        let registry = self.registry();
+        let Some(source) = registry.get(source_id) else {
+            return Err(AddonError::Message(format!(
+                "Quelle nicht konfiguriert: {}",
+                source_id.label()
+            )));
+        };
+        if !source.is_available() {
+            return Err(AddonError::Message(
+                source
+                    .unavailable_reason()
+                    .unwrap_or_else(|| "Quelle nicht verfügbar".to_string()),
+            ));
+        }
+        let external_id = addon.external_id.as_deref().unwrap_or_default();
+        let remote = source.get_by_id(external_id, inst.flavor).await?;
+        let release = remote
+            .as_ref()
+            .and_then(|remote| remote.latest_for(addon.channel))
+            .cloned();
+        let (Some(remote), Some(release)) = (remote, release) else {
+            return Err(AddonError::Message(format!(
+                "{}: Keine passende Version für {}.",
+                addon.name,
+                inst.flavor.label()
+            )));
+        };
+        let up_to_date =
+            !force && addon.installed_release_id.as_deref() == Some(release.id.as_str());
+        Ok(UpdatePlan {
+            remote,
+            release,
+            up_to_date,
+        })
     }
 
     /// Search other active text sources for the same addon and update its
