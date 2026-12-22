@@ -254,6 +254,61 @@ impl AddonsController {
         Ok(())
     }
 
+    /// Rescan and reconcile the current installation, persisting the result
+    /// and routing source warnings/errors to the activity log.
+    pub async fn rescan(&self, rematch: bool) {
+        let _guard = self.serial.lock().await;
+        self.state.lock().unwrap().scanning = true;
+        let result = self
+            .service
+            .sync(&self.installation, &self.state().addons, rematch)
+            .await;
+        match result {
+            Ok(result) => {
+                let warnings = result.warnings.clone();
+                if let Err(error) = self.commit(result.addons).await {
+                    self.log(
+                        LogLevel::Error,
+                        format!("Scan fehlgeschlagen ({}): {error}", self.installation.label),
+                    );
+                }
+                for warning in warnings {
+                    self.log(LogLevel::Warning, warning);
+                }
+            }
+            Err(error) => self.log(
+                LogLevel::Error,
+                format!("Scan fehlgeschlagen ({}): {error}", self.installation.label),
+            ),
+        }
+        self.state.lock().unwrap().scanning = false;
+    }
+
+    /// Install a loose archive, then rescan so normal source matching/local
+    /// classification identifies the extracted folders.
+    pub async fn install_archive(&self, archive: &Path) -> bool {
+        let result = {
+            let _guard = self.serial.lock().await;
+            self.service
+                .install_archive(&self.installation, archive)
+                .await
+        };
+        match result {
+            Ok(folders) => {
+                self.rescan(false).await;
+                self.log(
+                    LogLevel::Success,
+                    format!("{} installiert", folders.join(", ")),
+                );
+                true
+            }
+            Err(error) => {
+                self.log(LogLevel::Error, error.to_string());
+                false
+            }
+        }
+    }
+
     pub async fn update(&self, addon: &InstalledAddon) {
         self.update_many(std::slice::from_ref(addon)).await;
     }

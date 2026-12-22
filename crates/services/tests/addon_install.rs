@@ -710,3 +710,78 @@ async fn website_flow_rearms_watcher_after_a_failed_archive() {
     );
     flow.cancel();
 }
+
+#[tokio::test]
+async fn loose_archive_replaces_folders_and_cleans_staging() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let addons = inst.addons_path();
+    std::fs::create_dir_all(addons.join("MyAddon")).unwrap();
+    std::fs::create_dir_all(addons.join("Other")).unwrap();
+    std::fs::write(addons.join("MyAddon/old.lua"), "old").unwrap();
+    std::fs::write(addons.join("Other/keep.lua"), "keep").unwrap();
+    let archive = temp.path().join("loose.zip");
+    write_zip(
+        &archive,
+        &[
+            ("MyAddon/MyAddon.toc", "## Title: MyAddon\n"),
+            ("MyAddon/new.lua", "new"),
+        ],
+    );
+    let service = service(registry(Arc::new(InstallSource::new())));
+
+    let folders = service.install_archive(&inst, &archive).await.unwrap();
+    assert_eq!(folders, ["MyAddon"]);
+    assert!(addons.join("MyAddon/new.lua").exists());
+    assert!(!addons.join("MyAddon/old.lua").exists());
+    assert!(addons.join("Other/keep.lua").exists());
+    assert!(!inst.interface_path().join(".wow-butler-staging").exists());
+
+    let empty = temp.path().join("empty.zip");
+    write_zip(&empty, &[("readme.txt", "not an addon")]);
+    let error = service.install_archive(&inst, &empty).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "empty.zip: Archiv enthält keine Addon-Ordner."
+    );
+    assert!(!inst.interface_path().join(".wow-butler-staging").exists());
+}
+
+#[tokio::test]
+async fn controller_loose_archive_rescans_and_persists_local_addon() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let archive = temp.path().join("loose.zip");
+    write_zip(&archive, &[("MyAddon/MyAddon.toc", "## Title: MyAddon\n")]);
+    let storage = Storage::new(temp.path().join("data"));
+    let controller = AddonsController::new(
+        inst.clone(),
+        service(registry(Arc::new(InstallSource::new()))),
+        storage.clone(),
+        AppSettings::default,
+    );
+
+    assert!(controller.install_archive(&archive).await);
+    let state = controller.state();
+    assert!(!state.scanning);
+    assert_eq!(state.addons.len(), 1);
+    assert_eq!(state.addons[0].name, "MyAddon");
+    assert!(state.addons[0].source.is_none());
+    assert!(
+        controller
+            .logs()
+            .iter()
+            .any(|entry| entry.level == LogLevel::Success)
+    );
+    assert_eq!(storage.load_addons(&inst.id).await.len(), 1);
+
+    let empty = temp.path().join("empty.zip");
+    write_zip(&empty, &[("readme.txt", "not an addon")]);
+    assert!(!controller.install_archive(&empty).await);
+    assert!(
+        controller
+            .logs()
+            .iter()
+            .any(|entry| entry.level == LogLevel::Error)
+    );
+}

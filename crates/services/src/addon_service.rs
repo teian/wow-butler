@@ -1148,6 +1148,57 @@ impl AddonService {
     }
 }
 
+impl AddonService {
+    /// Extract a loose archive into the live AddOns directory, replacing only
+    /// folders with the same names. The caller rescans to identify the result.
+    pub async fn install_archive(
+        &self,
+        inst: &WowInstallation,
+        archive: &Path,
+    ) -> Result<Vec<String>, AddonError> {
+        let staging = inst
+            .interface_path()
+            .join(".wow-butler-staging")
+            .join(new_id());
+        tokio::fs::create_dir_all(&staging).await?;
+        let result: Result<Vec<String>, AddonError> = async {
+            let archive_name = path_file_name(archive);
+            let folders = extract_async(
+                archive.to_path_buf(),
+                staging.join("extract"),
+                archive_name.clone(),
+            )
+            .await?;
+            if folders.is_empty() {
+                return Err(AddonError::Message(format!(
+                    "{archive_name}: Archiv enthält keine Addon-Ordner."
+                )));
+            }
+            let addons_path = inst.addons_path();
+            tokio::fs::create_dir_all(&addons_path).await?;
+            for folder in &folders {
+                let target = addons_path.join(path_file_name(folder));
+                remove_path(&target).await?;
+                move_directory(folder, &target).await?;
+            }
+            Ok(folders
+                .iter()
+                .map(|folder| path_file_name(folder))
+                .collect())
+        }
+        .await;
+        discard_staging(&staging).await;
+        result
+    }
+}
+
+fn path_file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
 async fn extract_async(
     zip: PathBuf,
     out_dir: PathBuf,
