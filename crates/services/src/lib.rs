@@ -6,6 +6,8 @@
 //! [`wow-butler-sources`] plus the I/O crates it uses; no GPUI, windows, tray
 //! or UI state.
 
+pub mod installation_detector;
 pub mod storage;
 
+pub use installation_detector::{DetectorPlatform, InstallationDetector};
 pub use storage::{Storage, StorageError};
