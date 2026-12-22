@@ -103,6 +103,26 @@ impl InstallationDetector {
         Ok(found)
     }
 
+    /// Resolve a user-chosen WoW root, client folder, or `Interface`/`AddOns`
+    /// subfolder to its client or clients.
+    pub async fn from_user_path(&self, path: &Path) -> io::Result<Vec<WowInstallation>> {
+        let mut directory = path.clean();
+        for _ in 0..3 {
+            let name = directory
+                .file_name()
+                .map(|name| name.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if name == "addons" || name == "interface" {
+                directory = dirname(&directory);
+            }
+        }
+
+        if let Some(client) = self.client_at(&directory).await? {
+            return Ok(vec![client]);
+        }
+        self.clients_in(&directory).await
+    }
+
     /// Find validated client folders directly below `root`, sorted by the
     /// client-type declaration order used by Flutter's enum index.
     pub async fn clients_in(&self, root: &Path) -> io::Result<Vec<WowInstallation>> {
@@ -408,6 +428,14 @@ impl InstallationDetector {
     }
 }
 
+fn dirname(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        Some(_) => PathBuf::from("."),
+        None => path.to_path_buf(),
+    }
+}
+
 fn normalize_absolute(path: &Path) -> io::Result<PathBuf> {
     Ok(std::path::absolute(path)?.clean())
 }
@@ -656,6 +684,39 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn user_path_accepts_root_client_interface_and_addons() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join(WOW_FOLDER);
+        let retail = create_client(&root, "_retail_");
+        let forever = create_client(&root, "_forever_");
+        let interface = retail.join("Interface");
+        let addons = interface.join("AddOns");
+        std::fs::create_dir_all(&addons).unwrap();
+        let detector = detector(DetectorPlatform::Linux, temp.path());
+
+        for path in [&retail, &interface, &addons] {
+            let found = detector.from_user_path(path).await.unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].client_type, WowClientType::Retail);
+        }
+        let found = detector.from_user_path(&forever).await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].client_type, WowClientType::Forever);
+        assert_eq!(found[0].flavor, GameFlavor::Forever);
+
+        let found = detector.from_user_path(&root).await.unwrap();
+        let types: Vec<WowClientType> = found.iter().map(|install| install.client_type).collect();
+        assert_eq!(types, [WowClientType::Retail, WowClientType::Forever]);
+        assert!(
+            detector
+                .from_user_path(&temp.path().join("missing"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn symlinked_routes_resolve_to_the_same_installation() {
@@ -666,8 +727,11 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let detector = detector(DetectorPlatform::Linux, temp.path());
 
-        let direct = detector.clients_in(&real.join(WOW_FOLDER)).await.unwrap();
-        let via_link = detector.clients_in(&link.join(WOW_FOLDER)).await.unwrap();
+        let direct = detector.from_user_path(&client).await.unwrap();
+        let via_link = detector
+            .from_user_path(&link.join(WOW_FOLDER).join("_forever_"))
+            .await
+            .unwrap();
         assert_eq!(direct.len(), 1);
         assert_eq!(via_link.len(), 1);
         assert_eq!(direct[0].id, via_link[0].id);

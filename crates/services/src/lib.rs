@@ -10,7 +10,9 @@
 use wow_butler_sources as _;
 
 pub mod installation_detector;
+pub mod installation_settings;
 pub mod storage;
 
 pub use installation_detector::{DetectorPlatform, InstallationDetector};
+pub use installation_settings::{InstallationError, InstallationManager};
 pub use storage::{Storage, StorageError};

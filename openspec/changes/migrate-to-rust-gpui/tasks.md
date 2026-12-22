@@ -27,7 +27,7 @@
 
 - [x] 3.1 Port installation detection roots for Windows (drive letters C–J and five roots), macOS, and Linux (Wine, Lutris/Games dirs, Bottles native/Flatpak, Steam Proton compatdata prefixes), with existing-folder filtering.
 - [x] 3.2 Port client validation (`.flavor.info`, `Interface`, `WTF`, `wow*.exe`, `World of Warcraft*.app`), `.flavor.info` product parsing, `.build.info` Version lookup, flavor derivation/fallback, canonical path resolution/shlex dedupe and SHA-1 installation IDs; port `installation_detector_test`.
-- [ ] 3.3 Implement user-selected path resolution (root, client, Interface/AddOns), add/remove/dedupe/refresh settings operations, and selection fallback rules.
+- [x] 3.3 Implement user-selected path resolution (root, client, Interface/AddOns), add/remove/dedupe/refresh settings operations, and selection fallback rules.
 - [ ] 3.4 Implement detection refresh (update known installations' version/flavor) and tests with temporary fake WoW prefixes.
 
 ## 4. Addon sources
