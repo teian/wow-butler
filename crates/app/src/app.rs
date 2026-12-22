@@ -6,10 +6,26 @@
 
 use std::borrow::Cow;
 use std::sync::Arc;
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use gpui_kit::*;
 
 use crate::theme::{Accents, FONT_SANS, ThemeMode, Tokens};
+
+/// Shared multi-thread tokio runtime for background services (downloads,
+/// scans, backups). Tasks spawned on it report progress over channels that a
+/// GPUI foreground task forwards into entity updates (task 1.6).
+static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+
+fn runtime() -> &'static tokio::runtime::Runtime {
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("build tokio runtime")
+    })
+}
 
 /// Embedded bundled assets (repo-root `assets/`). Proper asset-source
 /// embedding arrives with the design-system milestone; `include_bytes!` keeps
@@ -33,6 +49,8 @@ pub struct Root {
     subtitle: SharedString,
     icon_dark: Arc<Image>,
     icon_light: Arc<Image>,
+    /// Demo background-task progress (task 1.6 spike), 0.0..=1.0.
+    progress: f32,
 }
 
 impl Root {
@@ -55,6 +73,7 @@ impl Root {
                 ImageFormat::Png,
                 assets::ICON_LIGHT.to_vec(),
             )),
+            progress: 0.0,
         }
     }
 
@@ -229,11 +248,15 @@ impl Render for Root {
             .child(
                 div()
                     .flex_1()
+                    .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
+                    .gap(px(10.))
                     .text_size(px(13.))
                     .text_color(tokens.muted)
-                    .child("Inhalt (Prototyp)"),
+                    .child("Inhalt (Prototyp)")
+                    .child(format!("Hintergrund-Task: {:.0}%", self.progress * 100.0)),
             )
     }
 }
@@ -248,7 +271,7 @@ pub fn run() {
             load_fonts(cx);
 
             let bounds = Bounds::centered(None, size(px(1260.), px(800.)), cx);
-            gpui_kit::open_window(
+            let window_task = gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(1040.), px(640.))),
@@ -260,8 +283,34 @@ pub fn run() {
                 },
                 cx,
                 |window, cx| cx.new(|cx| Root::new(window, cx)),
-            )
-            .detach_and_log_err(cx);
+            );
+
+            // Task 1.6 spike: bridge a tokio multi-thread runtime task into
+            // GPUI entity updates. A background task reports progress over a
+            // channel; a foreground task applies it to the view and repaints,
+            // keeping the UI thread responsive.
+            cx.spawn(async move |cx| {
+                let Ok((_window, entity)) = window_task.await else {
+                    return;
+                };
+                let weak = entity.downgrade();
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<f32>();
+                runtime().spawn(async move {
+                    for step in 0..=100u32 {
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        if tx.send(step as f32 / 100.0).is_err() {
+                            break;
+                        }
+                    }
+                });
+                while let Some(progress) = rx.recv().await {
+                    let _ = weak.update(cx, |entity, cx| {
+                        entity.progress = progress;
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
         });
 }
 
