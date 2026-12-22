@@ -5,18 +5,21 @@
 //! status bar. Feature pages replace the content placeholder in later tasks.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use gpui_kit::component::{
-    Sizable as _, WindowExt as _, button::ButtonVariant, label::Label, notification::Notification,
+    Sizable as _, WindowExt as _, button::ButtonVariant, dialog::DialogId, label::Label,
+    notification::Notification,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::activity::{ActivityEntry, ActivityLog, ActivityToast, activity_color, activity_icon};
 use crate::addon_detail::{AddonDetailEvent, AddonDetailPage};
+use crate::backups::{BackupsContext, BackupsEvent, BackupsPage};
 use crate::design::{
     Icon, IconName, apply_theme, assets, current as current_design, icon_button,
     progress_with_style, with_tooltip,
@@ -31,10 +34,15 @@ use crate::shell::{
     status_summary, subtitle_for, version_transition, view_label,
 };
 use crate::theme::{Accents, FONT_MONO, FONT_SANS, ThemeMode, Tokens, fl};
+use crate::website_install_dialog::{
+    WebsiteDialogEvent, WebsiteInstallContext, WebsiteInstallDialog,
+};
 use wow_butler_core::format::format_date_time;
-use wow_butler_core::models::{AppSettings, AppThemeMode, RemoteAddon, WowInstallation};
+use wow_butler_core::models::{
+    AddonRelease, AppSettings, AppThemeMode, ReleaseChannel, RemoteAddon, WowInstallation,
+};
 use wow_butler_core::strings::{WEBSITE_ONLY_MESSAGE, ui};
-use wow_butler_services::{AddonsController, AddonsState, QueueItem, QueueStage};
+use wow_butler_services::{AddonsController, AddonsState, QueueItem, QueueStage, UpdatePlan};
 
 /// Shared multi-thread tokio runtime for background services (downloads,
 /// scans, backups). Tasks spawned on it report progress over channels that a
@@ -55,6 +63,7 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
 /// snapshot on every render and loads each shared controller once.
 pub struct Root {
     services: Option<AppServices>,
+    window_handle: AnyWindowHandle,
     state: AppState,
     activity: ActivityLog,
     initial_error: Option<String>,
@@ -75,6 +84,11 @@ pub struct Root {
     remote_detail_page: Option<Entity<RemoteDetailPage>>,
     remote_details_cache: RemoteDetailsCache,
     _remote_detail_subscription: Option<Subscription>,
+    backups_page: Option<Entity<BackupsPage>>,
+    _backups_subscription: Option<Subscription>,
+    website_dialog: Option<Entity<WebsiteInstallDialog>>,
+    website_dialog_id: Option<DialogId>,
+    _website_dialog_subscription: Option<Subscription>,
     queue_expanded: bool,
     _activity_task: Option<Task<()>>,
     _controller_update_task: Option<Task<()>>,
@@ -95,6 +109,7 @@ impl Root {
         let theme_mode = configured_theme_mode(&state);
         let mut root = Self {
             services,
+            window_handle: window.window_handle(),
             state,
             activity,
             initial_error,
@@ -115,6 +130,11 @@ impl Root {
             remote_detail_page: None,
             remote_details_cache: RemoteDetailsCache::default(),
             _remote_detail_subscription: None,
+            backups_page: None,
+            _backups_subscription: None,
+            website_dialog: None,
+            website_dialog_id: None,
+            _website_dialog_subscription: None,
             queue_expanded: true,
             _activity_task: None,
             _controller_update_task: None,
@@ -501,6 +521,118 @@ impl Root {
         self._remote_detail_subscription = Some(subscription);
     }
 
+    /// Backups is created on first use, then retained; the page reads fresh
+    /// settings from the shared backup controller on every render.
+    fn sync_backups_page(&mut self, cx: &mut Context<Self>) {
+        if self.backups_page.is_none() && self.state.view != AppView::Backups {
+            return;
+        }
+        let (Some(installation), Some(controller), Some(services)) = (
+            self.selected_installation(),
+            self.selected_controller().cloned(),
+            self.services.clone(),
+        ) else {
+            return;
+        };
+        let context = BackupsContext {
+            installation,
+            backup: services.backup_controller(),
+            addons: controller,
+            window_handle: self.window_handle,
+        };
+        if let Some(page) = self.backups_page.clone() {
+            page.update(cx, |page, cx| page.set_context(context, cx));
+            return;
+        }
+        let page = cx.new(|cx| BackupsPage::new(context, cx));
+        let subscription = cx.subscribe(&page, |root, _, event, cx| match event {
+            BackupsEvent::OpenSettings => root.go(AppView::Settings, cx),
+        });
+        self.backups_page = Some(page);
+        self._backups_subscription = Some(subscription);
+    }
+
+    fn open_website_install(
+        &mut self,
+        remote: RemoteAddon,
+        release: AddonRelease,
+        channel: Option<ReleaseChannel>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(controller), Some(services)) =
+            (self.selected_controller().cloned(), self.services.clone())
+        else {
+            return;
+        };
+        if self.website_dialog.is_some() || self.website_dialog_id.is_some() {
+            self.close_website_dialog(cx);
+        }
+        let context = WebsiteInstallContext {
+            controller,
+            registry: services.sources(),
+            remote,
+            release,
+            channel,
+            downloads_directory: services
+                .settings()
+                .downloads_directory
+                .clone()
+                .map(PathBuf::from),
+            activity: self.activity.clone(),
+        };
+        let dialog = cx.new(|cx| WebsiteInstallDialog::new(self.window_handle, context, cx));
+        let subscription = cx.subscribe(&dialog, |root, _, event, cx| match event {
+            WebsiteDialogEvent::Closed => root.close_website_dialog(cx),
+        });
+        dialog.update(cx, |dialog, cx| dialog.start(cx));
+        self.website_dialog = Some(dialog.clone());
+        self._website_dialog_subscription = Some(subscription);
+        // Window updates cannot nest: borrowing the window synchronously
+        // from inside one fails with "window not found". Open the host after
+        // the current dispatch instead, skipping if this dialog was replaced
+        // or closed again before the task ran.
+        let handle = self.window_handle;
+        cx.spawn(async move |weak, cx| {
+            let _ = weak.update(cx, |root, cx| {
+                let current = root
+                    .website_dialog
+                    .as_ref()
+                    .map(|dialog| dialog.entity_id());
+                if current != Some(dialog.entity_id()) {
+                    return;
+                }
+                root.website_dialog_id = handle
+                    .update(cx, |_, window, cx| {
+                        WebsiteInstallDialog::open_host(&dialog, window, cx)
+                    })
+                    .ok();
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn close_website_dialog(&mut self, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.website_dialog.take() {
+            dialog.update(cx, |dialog, cx| dialog.cancel(cx));
+        }
+        self._website_dialog_subscription = None;
+        // Close by id so a confirmation alert stacked above this dialog
+        // keeps its own place in the dialog stack. Deferred like the open:
+        // window updates cannot nest.
+        if let Some(id) = self.website_dialog_id.take() {
+            let handle = self.window_handle;
+            cx.spawn(async move |_, cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    window.close_dialog_by_id(id, cx);
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
     fn open_remote_url(&self, url: &str, cx: &mut Context<Self>) {
         if let Err(error) = crate::platform::open_url(url) {
             if let Some(services) = &self.services {
@@ -521,33 +653,8 @@ impl Root {
         cx.notify();
     }
 
-    fn open_discover_website(&self, request: &DiscoverWebsite, cx: &mut Context<Self>) {
-        // Task 7.9 replaces this direct link with the watched-folder
-        // website-install dialog. Keep the card action functional meanwhile.
-        let url = self
-            .services
-            .as_ref()
-            .and_then(|services| {
-                let registry = services.sources();
-                registry.get(request.remote.source).and_then(|source| {
-                    source.website_download_url(&request.remote, &request.release)
-                })
-            })
-            .or_else(|| request.remote.website_url.clone())
-            .filter(|url| !url.trim().is_empty());
-        let Some(url) = url else {
-            if let Some(services) = &self.services {
-                services.record_error(WEBSITE_ONLY_MESSAGE);
-            }
-            cx.notify();
-            return;
-        };
-        if let Err(error) = crate::platform::open_url(&url) {
-            if let Some(services) = &self.services {
-                services.record_error(format!("Website konnte nicht geöffnet werden: {error}"));
-            }
-        }
-        cx.notify();
+    fn open_discover_website(&mut self, request: &DiscoverWebsite, cx: &mut Context<Self>) {
+        self.open_website_install(request.remote.clone(), request.release.clone(), None, cx);
     }
 
     fn open_addon(&mut self, addon_id: String, cx: &mut Context<Self>) {
@@ -561,12 +668,37 @@ impl Root {
     }
 
     fn open_website(
-        &self,
+        &mut self,
         addon: &wow_butler_core::models::InstalledAddon,
         cx: &mut Context<Self>,
     ) {
-        // Task 7.9 replaces this direct link with the watched-folder
-        // website-install dialog. Keep the row action functional meanwhile.
+        if addon.update_needs_website() {
+            let (Some(installation), Some(services)) =
+                (self.selected_installation(), self.services.clone())
+            else {
+                return;
+            };
+            let plan_addon = addon.clone();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<UpdatePlan, String>>();
+            crate::app::runtime().spawn(async move {
+                let result = services.plan_update(&installation, &plan_addon, true).await;
+                let _ = tx.send(result);
+            });
+            let name = addon.name.clone();
+            let channel = addon.channel;
+            cx.spawn(async move |weak, cx| {
+                if let Some(result) = rx.recv().await {
+                    let _ = weak.update(cx, |root, cx| match result {
+                        Ok(plan) => {
+                            root.open_website_install(plan.remote, plan.release, Some(channel), cx);
+                        }
+                        Err(error) => root.activity.error(format!("{name}: {error}")),
+                    });
+                }
+            })
+            .detach();
+            return;
+        }
         let Some(url) = addon
             .website_url
             .as_deref()
@@ -922,6 +1054,17 @@ impl Root {
         }
         if self.state.view == AppView::Detail {
             if let Some(page) = &self.detail_page {
+                return div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .child(page.clone())
+                    .into_any_element();
+            }
+        }
+        if self.state.view == AppView::Backups {
+            if let Some(page) = &self.backups_page {
                 return div()
                     .flex_1()
                     .flex()
@@ -1712,6 +1855,7 @@ impl Render for Root {
         self.sync_discover_page(window, cx);
         self.sync_detail_page(cx);
         self.sync_remote_detail_page(cx);
+        self.sync_backups_page(cx);
         let system_dark = is_system_dark(window);
         let is_dark = self.is_dark(system_dark);
         let tokens = Tokens::for_mode(self.theme_mode, system_dark);

@@ -736,6 +736,102 @@ async fn website_flow_rearms_watcher_after_a_failed_archive() {
 }
 
 #[tokio::test]
+async fn website_flow_cancel_during_install_rejects_late_completion() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let downloads = temp.path().join("downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    // Many entries keep apply/commit busy across several awaits so the
+    // cancellation below lands while the install is genuinely in flight.
+    let mut entries = vec![(
+        "Details/Details.toc".to_string(),
+        "## Title: Details\n".to_string(),
+    )];
+    for ix in 0..64 {
+        entries.push((format!("Details/file{ix}.lua"), format!("-- {ix}\n")));
+    }
+    let entry_refs: Vec<(&str, &str)> = entries
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect();
+    let archive = temp.path().join("Details-1.0.zip");
+    write_zip(&archive, &entry_refs);
+    let mut remote = remote("7", "Details", String::new());
+    remote.website_url = Some("https://example.invalid/details".to_string());
+    let mut release = remote.releases[0].clone();
+    release.file_name = Some("Details-1.0.zip".to_string());
+    let registry = registry(Arc::new(InstallSource::new()));
+    let controller = AddonsController::new(
+        inst.clone(),
+        service(registry.clone()),
+        Storage::new(temp.path().join("data")),
+        AppSettings::default,
+    );
+    let transitions = Arc::new(Mutex::new(Vec::new()));
+    let transitions_hook = transitions.clone();
+    let picked = archive.clone();
+    let flow = WebsiteInstallFlow::new(
+        controller,
+        registry,
+        remote,
+        release,
+        None,
+        Some(downloads.clone()),
+    )
+    .with_file_picker(move |_| {
+        let picked = picked.clone();
+        async move { Some(picked) }
+    })
+    .with_phase_hook(move |phase| transitions_hook.lock().unwrap().push(phase))
+    .with_watch_interval(Duration::from_millis(20));
+
+    flow.start();
+    let in_flight = {
+        let flow = flow.clone();
+        tokio::spawn(async move { flow.pick_file().await })
+    };
+    // Run the pick task up to its first suspension point inside the
+    // controller install, then cancel with no await in between: on the
+    // current-thread runtime the install cannot advance between the phase
+    // check and the cancel, so the completion below is genuinely late.
+    let mut saw_installing = false;
+    for _ in 0..64 {
+        tokio::task::yield_now().await;
+        match flow.snapshot().phase {
+            WebsitePhase::Installing => {
+                saw_installing = true;
+                break;
+            }
+            WebsitePhase::Closed => break,
+            WebsitePhase::Waiting => {}
+        }
+    }
+    assert!(saw_installing, "install never entered the installing phase");
+    flow.cancel();
+
+    // The controller install really did complete late; the flow must reject
+    // the result instead of reporting success or resurrecting itself.
+    assert!(
+        !in_flight.await.unwrap(),
+        "late completion reported success after cancel"
+    );
+    assert!(inst.addons_path().join("Details/Details.toc").exists());
+    assert_eq!(flow.snapshot().phase, WebsitePhase::Closed);
+
+    // No retry watcher may re-arm: a new archive afterwards changes nothing.
+    let late = downloads.join("Details-1.0.zip");
+    write_zip(&late, &[("Details/Details.toc", "## Title: Details\n")]);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(flow.snapshot().phase, WebsitePhase::Closed);
+
+    let transitions = transitions.lock().unwrap();
+    assert_eq!(
+        transitions.as_slice(),
+        [WebsitePhase::Installing, WebsitePhase::Closed]
+    );
+}
+
+#[tokio::test]
 async fn loose_archive_replaces_folders_and_cleans_staging() {
     let temp = tempfile::tempdir().unwrap();
     let inst = installation(&temp);

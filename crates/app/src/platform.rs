@@ -22,8 +22,18 @@ pub async fn pick_folder() -> Option<PathBuf> {
 /// Show a "pick a .zip archive" dialog. Returns the chosen file, or `None` if
 /// cancelled. Await on the tokio runtime.
 pub async fn pick_zip_file() -> Option<PathBuf> {
-    rfd::AsyncFileDialog::new()
-        .add_filter("ZIP-Archiv", &["zip"])
+    pick_zip_file_in(None, "ZIP-Archiv auswählen").await
+}
+
+/// Pick a ZIP with an optional initial directory and a caller-supplied title.
+pub async fn pick_zip_file_in(directory: Option<&Path>, title: &str) -> Option<PathBuf> {
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .add_filter("ZIP-Archiv", &["zip"]);
+    if let Some(directory) = directory {
+        dialog = dialog.set_directory(directory);
+    }
+    dialog
         .pick_file()
         .await
         .map(|handle| handle.path().to_path_buf())

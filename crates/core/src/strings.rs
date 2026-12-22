@@ -39,6 +39,83 @@ pub mod ui {
     pub fn picked_folder(path: &str) -> String {
         format!("Gewählt: {}", path)
     }
+
+    /// Backups page strings (from `lib/ui/pages/backups_page.dart`).
+    pub mod backups {
+        pub const TITLE: &str = "Backups";
+        pub const PRE_RESTORE_HINT: &str =
+            "Vor jeder Wiederherstellung wird der aktuelle Stand automatisch gesichert.";
+        pub const ZIP_CARD_TITLE: &str = "ZIP-Archive";
+        pub const OPEN_FOLDER: &str = "Ordner öffnen";
+        pub const CREATE_BACKUP: &str = "Backup erstellen";
+        pub const CREATING_BACKUP: &str = "Sichert…";
+        pub const NO_ZIP_BACKUPS: &str = "Noch keine ZIP-Backups für diese Installation.";
+        pub const RESTORE: &str = "Wiederherstellen";
+        pub const DELETE: &str = "Löschen";
+        pub const DELETE_TITLE: &str = "Backup löschen?";
+        pub const GIT_CARD_TITLE: &str = "Git-Historie";
+        pub const GIT_MISSING: &str =
+            "git wurde nicht gefunden. Installiere git, um versionierte Backups zu nutzen.";
+        pub const GIT_UNCONFIGURED: &str = "Noch kein Repository eingerichtet";
+        pub const GIT_SETUP_CTA: &str = "In Einstellungen einrichten";
+        pub const PUSH: &str = "Push";
+        pub const CREATE_COMMIT: &str = "Commit erstellen";
+        pub const COMMITTING: &str = "Committet…";
+        pub const NO_COMMITS: &str = "Noch keine Commits für diese Installation.";
+        pub const INSTALL_MISSING_TOOLTIP: &str = "Fehlende Addons aus diesem Stand installieren";
+        pub const NOTHING_TO_DO_TITLE: &str = "Nichts zu tun";
+        pub const NOTHING_TO_DO_MESSAGE: &str =
+            "Alle Addons aus diesem Stand sind bereits installiert.";
+        pub const SCOPE_ADDONS_LABEL: &str = "Addons";
+        pub const SCOPE_ADDONS_HINT: &str = "Interface/AddOns";
+        pub const SCOPE_WTF_LABEL: &str = "Einstellungen";
+        pub const SCOPE_WTF_HINT: &str = "WTF – Tastenbelegung, Makros, SavedVariables";
+        pub const SCOPE_WARNING: &str =
+            "Das Spiel sollte dabei geschlossen sein. Der aktuelle Stand wird vorher gesichert.";
+        pub const CANCEL: &str = "Abbrechen";
+        pub const INSTALL: &str = "Installieren";
+        pub const OK: &str = "OK";
+
+        pub fn page_subtitle(installation_label: &str) -> String {
+            format!("{installation_label} · {PRE_RESTORE_HINT}")
+        }
+
+        pub fn restore_zip_title(created: &str) -> String {
+            format!("Backup vom {created} wiederherstellen?")
+        }
+
+        pub fn restore_git_title(date: &str, short_hash: &str) -> String {
+            format!("Stand vom {date} ({short_hash}) wiederherstellen?")
+        }
+
+        pub fn install_missing_title(count: usize) -> String {
+            format!("{count} Addons installieren?")
+        }
+
+        pub fn install_missing_message(names: &[String]) -> String {
+            names
+                .iter()
+                .map(|name| format!("• {name}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+
+        /// Git card subtitle: repo path, optional remote (branch) and git version.
+        pub fn git_subtitle(
+            repo_path: &str,
+            remote: Option<(&str, &str)>,
+            version: Option<&str>,
+        ) -> String {
+            let mut parts = vec![repo_path.to_string()];
+            if let Some((url, branch)) = remote {
+                parts.push(format!("→ {url} ({branch})"));
+            }
+            if let Some(version) = version {
+                parts.push(version.to_string());
+            }
+            parts.join("  ·  ")
+        }
+    }
 }
 
 /// German formatting of source/HTTP errors (from `lib/sources/api_client.dart`).

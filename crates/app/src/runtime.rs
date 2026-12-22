@@ -4,10 +4,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use wow_butler_core::models::{AppSettings, AppThemeMode, RemoteAddon, WowInstallation};
+use wow_butler_core::models::{
+    AppSettings, AppThemeMode, InstalledAddon, RemoteAddon, WowInstallation,
+};
 use wow_butler_services::{
     AddonService, AddonsController, BackupController, InstallationDetector, InstallationError,
-    InstallationManager, LogSink, Scheduler, Storage, StorageError,
+    InstallationManager, LogSink, Scheduler, Storage, StorageError, UpdatePlan,
 };
 use wow_butler_sources::{ApiClient, SourceRegistry, SourceRegistryError};
 
@@ -271,6 +273,20 @@ impl AppServices {
                 .with_log_sink(self.log_sink())
             })
             .clone()
+    }
+
+    /// Resolve fresh remote/release data for a website update on the caller's
+    /// async runtime. UI callers bridge the result back to GPUI.
+    pub async fn plan_update(
+        &self,
+        installation: &WowInstallation,
+        addon: &InstalledAddon,
+        force: bool,
+    ) -> Result<UpdatePlan, String> {
+        self.addon_service
+            .plan_update(installation, addon, force)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     pub fn backup_controller(&self) -> BackupController {

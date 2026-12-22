@@ -101,15 +101,15 @@ verification required before it counts as at parity.
 ### website-install
 - [ ] Website-only detection/messaging — auto: task 5.3 + `website_only` tests
 - [ ] Browser download watcher — auto: task 5.8 (port `DownloadWatcher` tests)
-- [ ] Website-install dialog + loose archive install — auto+manual: tasks 5.9/5.10, 7.9
+- [~] Website-install dialog + loose archive install — auto: tasks 5.9/5.10 services and 7.9 adapter tests/end-to-end fixtures; manual parity: task 7.17
 
 ### backups
-- [ ] ZIP create/layout/manifest — auto: task 6.1 (port `zip_backup_test`)
-- [ ] Change detection + retention — auto: task 6.2
-- [ ] ZIP restore + pre-restore snapshot — auto: task 6.3
-- [ ] Git backup repo/commits — auto: task 6.4 (local remotes; skip if git absent)
-- [ ] Git history/restore/manifest reinstall — auto: task 6.5
-- [ ] Backup controller + page — auto+manual: tasks 6.6, 7.10
+- [x] ZIP create/layout/manifest — auto: task 6.1 (port `zip_backup_test`)
+- [x] Change detection + retention — auto: task 6.2
+- [x] ZIP restore + pre-restore snapshot — auto: task 6.3 + 7.10 E2E
+- [x] Git backup repo/commits — auto: task 6.4 (local remotes; skip if git absent) + 7.10 E2E
+- [x] Git history/restore/manifest reinstall — auto: task 6.5 + 7.10 E2E
+- [x] Backup controller + page — auto+manual: tasks 6.6, 7.10 (E2E on Xvfb fixture)
 
 ### desktop-shell
 - [x] Main window + custom title bar — manual: task 1.3 (screenshot)
@@ -119,6 +119,7 @@ verification required before it counts as at parity.
 - [~] Addon detail page — auto: task 7.6 model/media tests; manual interaction and parity: task 7.17
 - [~] Discover page — auto: task 7.7 pure/mock-source tests and isolated loading/empty/result renders; manual interaction and parity: task 7.17
 - [~] Remote detail page — auto: task 7.8 cache/action tests and isolated detail/loading/error/media renders; manual interaction and parity: task 7.17
+- [~] Website-install dialog — auto: task 7.9 adapter tests and manual/watched end-to-end fixtures; manual parity: task 7.17
 - [ ] System tray + close-to-tray — manual: tasks 1.4, 7.13
 - [ ] Background scheduler — auto: task 6.7 (time-injected)
 - [ ] Native dialogs + external links — manual: tasks 1.5, 7.14
@@ -144,9 +145,8 @@ Task 7.5 notes:
 - Cached addon/backup controllers now attach one `LogSink` each, delivering
   background entries immediately to the shared activity log with their toast
   flag. A separate 200 ms refresh keeps mutable controller state/progress visible.
-- The Website row action currently opens the addon webpage. The complete
-  watched-folder website-install dialog remains task 7.9; this intermediate
-  behavior is not yet Flutter parity.
+- Website updates open the task 7.9 watched-folder dialog after a forced fresh
+  update plan; ordinary website links still open directly.
 
 Task 7.6 notes:
 - Detail remote data is page-local and lazy like Flutter's auto-dispose
@@ -161,9 +161,8 @@ Task 7.6 notes:
   whole window like Flutter's `showDialog`.
 - The assign-source dialog keeps Flutter's 350 ms debounce, immediate submit,
   parallel active-source searches, ten-results-per-source limit and key dedupe.
-- The detail Website action is a trigger only and currently opens the webpage.
-  The complete watched-folder website-install dialog remains task 7.9; this is
-  intermediate behavior, not yet Flutter parity.
+- Website updates use the task 7.9 dialog with a freshly planned remote/release;
+  ordinary website links still open directly.
 
 Task 7.7 notes:
 - Discover is created on first use and then retained. Installation/flavor and
@@ -183,8 +182,8 @@ Task 7.7 notes:
   that case. This spec-led difference is intentional.
 - Result cards store the selected `RemoteAddon` in `AppState.remote` and navigate
   to `BrowseDetail`. Remote detail rendering is implemented in task 7.8.
-- Website-only cards currently open the source's website download URL directly.
-  The watched-folder website-install dialog remains task 7.9.
+- Website-only cards open the task 7.9 dialog with their remote/release payload
+  instead of opening the URL directly.
 
 Task 7.8 notes:
 - Remote details are cached per installation id, flavor and remote key until app
@@ -211,6 +210,93 @@ Task 7.8 notes:
   error fallback. Installed-action behavior is covered by shared action tests;
   a separate installed-window capture was not obtained because KWin refused the
   focus change.
+
+Task 7.9 notes:
+- Root presents one website-install dialog hosted by gpui-component's `Dialog`:
+  the host owns the focus trap, backdrop occlusion and Escape policy, so the
+  keyboard modality gap of the earlier hand-rolled overlay (`occlude()` blocks
+  only the mouse) is closed. The backdrop never dismisses (Flutter
+  `barrierDismissible: false`); Escape equals "Abbrechen" and cancels the flow;
+  Enter on the dialog shell is vetoed. The host never closes itself — Root
+  closes the dialog by id, so a mismatch alert stacked above keeps its place.
+- `WebsiteInstallFlow` performs browser opening, watching, picking and
+  installation on Tokio; a window handle returns mismatch confirmations to
+  GPUI without blocking the UI thread. A phase hook repaints the hosted
+  content on every transition, including watcher-driven completions.
+- Installed website updates resolve a forced fresh plan before opening the dialog.
+  Discover and remote-detail actions pass their existing remote/release payload.
+  Ordinary website links still open directly.
+- The dialog includes browser reopen, watched-folder status, manual ZIP selection,
+  expected-name/mismatch confirmation, waiting/installing phases, disabled actions
+  while installing, cancel and close-on-success. Failed installs return to waiting
+  and re-arm the watcher in the existing service flow.
+- Cancellation is race-safe: generation/phase checks after the install await,
+  before retry arming and after watcher assignment reject late completions, so a
+  canceled flow is never resurrected. `website_flow_cancel_during_install_rejects_
+  late_completion` pins this deterministically (current-thread runtime, cancel
+  between the phase check and the late completion; fails on the pre-fix code).
+- Verified end to end with local ZIPs and a no-browser fixture opener: an actual
+  click on the mismatch confirmation installed the addon and closed the dialog;
+  creating the expected ZIP after watcher startup also installed it automatically.
+  The TOC appeared in the isolated AddOns folder and the addon appeared in My
+  Addons. Waiting-text wrapping was corrected after the visual check.
+- Host rework verified end to end on an isolated Xvfb display with a fixture
+  installation (temporary env-gated auto-open harness, reverted afterwards;
+  fake `xdg-open` captured browser opens): the host dialog renders with dimmed
+  backdrop; six Tab presses cycle focus through the dialog's buttons
+  (pick → cancel → reopen) without ever reaching background controls; Escape
+  cancels the flow and closes the dialog, and a ZIP dropped afterwards is
+  ignored (watcher stays stopped); backdrop clicks and background nav clicks
+  are blocked; a watched ZIP installs and closes the dialog on success with
+  the addon appearing in My Addons; the mismatch alert stacks above the dialog,
+  and when the watcher installs while the alert is open the website dialog
+  closes by id while the alert stays open and responsive — the late
+  confirmation is rejected (no double install); Enter activates the focused
+  button (reopen/cancel verified). Window open/close is deferred out of the
+  current dispatch because GPUI window updates cannot nest (a synchronous
+  `window_handle.update` from inside one fails with "window not found").
+  Initial focus lands on the first control (framework behavior), so the
+  `on_ok` veto only guards the shell-focus edge case. The remaining
+  page-by-page Flutter comparison is task 7.17.
+
+Task 7.10 notes:
+- Backups page (`crates/app/src/backups.rs`) ports `lib/ui/pages/backups_page.dart`:
+  ZIP-Archive card (root subtitle, Ordner öffnen, Backup erstellen/Sichert…,
+  up to 50 rows with date, filename · size, Wiederherstellen, delete with
+  destructive confirm) and Git-Historie card (git-missing notice, unconfigured
+  CTA to Settings, repo · remote (branch) · git version subtitle, Push when a
+  remote is set, Commit erstellen/Committet…, up to 50 commits with message,
+  date · short hash, manifest-reinstall and restore actions). Actions disable
+  while the controller is busy; lists reload when the controller's list
+  versions change (runs, restores, deletes).
+- The restore scope dialog (Addons/Einstellungen checkboxes, game-closed
+  warning, Abbrechen/Wiederherstellen) is hosted by the gpui-component Dialog
+  like the website dialog: focus trap, backdrop occlusion, Escape = cancel,
+  Enter vetoed on the shell. Confirming runs the controller restore, which
+  creates the `pre-restore` snapshot, mirrors the scope, adopts the manifest
+  and rescans/checks afterwards.
+- Service additions: `ZipBackupService::delete` (test:
+  `delete_removes_the_archive_file`) and BackupController read wrappers
+  (`zip_list`, `git_history`, `git_version`, `git_manifest_at`, `zip_root_path`,
+  `delete_zip`). Manifest reinstall reuses `AddonsController::install_from_manifest`
+  (managed + missing by remote key, limiter-bounded installs).
+- Verified end to end on the isolated Xvfb fixture (`WOW_BUTLER_START_VIEW=backups`,
+  fake `xdg-open`): ZIP create wrote `<root>/retail/<ts>_manuell.zip` and the
+  list refreshed; Git commit initialized the repo and committed
+  "Backup Retail Fixture <ISO>" with the history row appearing; the scope
+  dialog toggled checkboxes, cancelled without side effects, and confirming
+  created the `_pre-restore.zip` snapshot, refreshed the list (newest first)
+  and updated the status-bar check time; delete removed the file after the
+  destructive confirm; manifest reinstall showed "Nichts zu tun" when all
+  addons were installed and "1 Addons installieren?" with the bullet list when
+  one was missing — confirming logged the source error as a toast and status-bar
+  error count without crashing (error containment); the unconfigured Git card
+  CTA navigated to Settings; a PATH without git showed the git-missing notice;
+  Ordner öffnen created the root and invoked the opener; `lastRunAt` persisted
+  for both ZIP and Git.
+- Observation for task 7.17: git history rows format the commit author date as
+  UTC (`naive_utc` in `GitBackupService::history`) while commit messages use
+  local time — a pre-existing task 6.5 service behavior to align with Flutter.
 
 ### build-packaging
 - [x] Cargo build + pinned toolchain + `Cargo.lock` — auto: task 1.1

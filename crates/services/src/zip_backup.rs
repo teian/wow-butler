@@ -220,6 +220,12 @@ impl ZipBackupService {
             .collect()
     }
 
+    /// Delete an archive file.
+    pub async fn delete(&self, backup: &ZipBackup) -> Result<(), ZipBackupError> {
+        tokio::fs::remove_file(&backup.path).await?;
+        Ok(())
+    }
+
     /// List current and unmerged legacy archives, newest first.
     pub async fn list(
         &self,

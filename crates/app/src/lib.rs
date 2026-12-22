@@ -11,6 +11,7 @@ pub mod activity;
 pub mod addon_detail;
 pub mod addon_media;
 mod app;
+mod backups;
 pub mod design;
 mod discover;
 pub mod my_addons;
@@ -21,5 +22,6 @@ mod remote_detail;
 pub mod runtime;
 pub mod shell;
 mod theme;
+mod website_install_dialog;
 
 pub use app::run;

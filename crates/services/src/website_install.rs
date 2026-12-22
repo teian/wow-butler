@@ -23,6 +23,9 @@ pub type PickHook = Arc<
 >;
 pub type ConfirmHook =
     Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync + 'static>;
+/// Runs after every phase transition, once the state lock is released. UI
+/// adapters use it to repaint without polling the snapshot.
+pub type PhaseHook = Arc<dyn Fn(WebsitePhase) + Send + Sync + 'static>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WebsitePhase {
@@ -58,6 +61,7 @@ pub struct WebsiteInstallFlow {
     opener: OpenHook,
     picker: Option<PickHook>,
     confirmer: Option<ConfirmHook>,
+    phase_hook: PhaseHook,
     state: Arc<Mutex<State>>,
     watcher: Arc<Mutex<Option<DownloadWatcher>>>,
     generation: Arc<AtomicU64>,
@@ -84,6 +88,7 @@ impl WebsiteInstallFlow {
             opener: Arc::new(|_| {}),
             picker: None,
             confirmer: None,
+            phase_hook: Arc::new(|_| {}),
             state: Arc::new(Mutex::new(State {
                 phase: WebsitePhase::Waiting,
                 last_error: None,
@@ -116,6 +121,11 @@ impl WebsiteInstallFlow {
         self
     }
 
+    pub fn with_phase_hook(mut self, hook: impl Fn(WebsitePhase) + Send + Sync + 'static) -> Self {
+        self.phase_hook = Arc::new(hook);
+        self
+    }
+
     pub fn with_watch_interval(mut self, interval: Duration) -> Self {
         self.watch_interval = interval;
         self
@@ -137,15 +147,17 @@ impl WebsiteInstallFlow {
         self.arm_watcher();
     }
 
+    pub fn page_url(&self) -> Option<String> {
+        self.registry
+            .get(self.remote.source)
+            .and_then(|source| source.website_download_url(&self.remote, &self.release))
+    }
+
     pub fn open_download_page(&self) {
         if self.state.lock().unwrap().phase != WebsitePhase::Waiting {
             return;
         }
-        let url = self
-            .registry
-            .get(self.remote.source)
-            .and_then(|source| source.website_download_url(&self.remote, &self.release));
-        if let Some(url) = url {
+        if let Some(url) = self.page_url() {
             (self.opener)(url);
         }
     }
@@ -192,15 +204,28 @@ impl WebsiteInstallFlow {
             state.phase = WebsitePhase::Installing;
             state.last_error = None;
         }
+        (self.phase_hook)(WebsitePhase::Installing);
         self.cancel_watcher();
+        let generation = self.generation.load(Ordering::SeqCst);
         let installed = self
             .controller
             .install(&self.remote, &self.release, self.channel, Some(&path))
             .await;
+        if !self.install_is_current(generation) {
+            return false;
+        }
         if installed {
-            let mut state = self.state.lock().unwrap();
-            state.phase = WebsitePhase::Closed;
-            state.last_error = None;
+            {
+                let mut state = self.state.lock().unwrap();
+                if state.phase != WebsitePhase::Installing
+                    || self.generation.load(Ordering::SeqCst) != generation
+                {
+                    return false;
+                }
+                state.phase = WebsitePhase::Closed;
+                state.last_error = None;
+            }
+            (self.phase_hook)(WebsitePhase::Closed);
             return true;
         }
 
@@ -212,17 +237,39 @@ impl WebsiteInstallFlow {
             .unwrap_or_else(|| "Installation fehlgeschlagen".to_string());
         {
             let mut state = self.state.lock().unwrap();
+            if state.phase != WebsitePhase::Installing
+                || self.generation.load(Ordering::SeqCst) != generation
+            {
+                return false;
+            }
             state.phase = WebsitePhase::Waiting;
             state.last_error = Some(error);
+        }
+        (self.phase_hook)(WebsitePhase::Waiting);
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return false;
         }
         self.arm_watcher();
         false
     }
 
+    fn install_is_current(&self, generation: u64) -> bool {
+        self.state.lock().unwrap().phase == WebsitePhase::Installing
+            && self.generation.load(Ordering::SeqCst) == generation
+    }
+
     /// Close the flow and stop the active watcher.
     pub fn cancel(&self) {
-        self.state.lock().unwrap().phase = WebsitePhase::Closed;
+        let transitioned = {
+            let mut state = self.state.lock().unwrap();
+            let transitioned = state.phase != WebsitePhase::Closed;
+            state.phase = WebsitePhase::Closed;
+            transitioned
+        };
         self.cancel_watcher();
+        if transitioned {
+            (self.phase_hook)(WebsitePhase::Closed);
+        }
     }
 
     fn file_name(&self) -> String {
@@ -252,6 +299,11 @@ impl WebsiteInstallFlow {
             self.watch_interval,
         );
         *self.watcher.lock().unwrap() = Some(watcher.clone());
+        if self.state.lock().unwrap().phase != WebsitePhase::Waiting {
+            watcher.cancel();
+            self.watcher.lock().unwrap().take();
+            return;
+        }
         // Take the snapshot before spawning, just like Dart's `wait().then`.
         let waiting = watcher.wait();
         let flow = self.clone();

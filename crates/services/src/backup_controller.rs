@@ -155,6 +155,59 @@ impl BackupController {
             .unwrap_or_else(|| self.storage.root().join("backups"))
     }
 
+    /// Backup root for ZIP archives (configured directory or `<data>/backups`).
+    pub fn zip_root_path(&self) -> PathBuf {
+        self.zip_root()
+    }
+
+    /// List ZIP archives for an installation, newest first.
+    pub async fn zip_list(&self, inst: &WowInstallation) -> Result<Vec<ZipBackup>, String> {
+        self.zip
+            .list(&self.zip_root(), inst)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Git commit history for an installation, newest first (up to 100).
+    pub async fn git_history(&self, inst: &WowInstallation) -> Result<Vec<GitCommit>, String> {
+        let config = self.settings().git_backup;
+        self.git
+            .history_default(&config, inst)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// System git version, or `None` when git is not installed.
+    pub async fn git_version(&self) -> Option<String> {
+        self.git.git_version().await
+    }
+
+    /// Addon manifest at a commit (legacy slug fallback); `None` when unreadable.
+    pub async fn git_manifest_at(
+        &self,
+        inst: &WowInstallation,
+        hash: &str,
+    ) -> Option<Vec<InstalledAddon>> {
+        let config = self.settings().git_backup;
+        self.git
+            .manifest_at(&config, inst, hash)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// Delete a ZIP archive and invalidate the list. Failures are logged.
+    pub async fn delete_zip(&self, backup: &ZipBackup) {
+        if let Err(error) = self.zip.delete(backup).await {
+            self.log(
+                LogLevel::Error,
+                format!("Backup löschen fehlgeschlagen: {error}"),
+                true,
+            );
+        }
+        self.zip_list_version.fetch_add(1, Ordering::SeqCst);
+    }
+
     async fn addons_of(&self, inst: &WowInstallation) -> Vec<InstalledAddon> {
         let controller = (self.addons)(inst);
         let state = controller.state();

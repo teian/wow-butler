@@ -315,3 +315,21 @@ async fn restore_respects_scope_and_round_trips_manifest_addons() {
     );
     assert!(!inst.client_path_buf().join(".wow-butler-restore").exists());
 }
+
+#[tokio::test]
+async fn delete_removes_the_archive_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let root = temp.path().join("backups");
+    let service = ZipBackupService;
+    let backup = service
+        .create(&root, &inst, &[], BackupScope::all(), None, None)
+        .await
+        .unwrap();
+    assert!(backup.path.exists());
+
+    service.delete(&backup).await.unwrap();
+
+    assert!(!backup.path.exists());
+    assert!(service.list(&root, &inst).await.unwrap().is_empty());
+}
