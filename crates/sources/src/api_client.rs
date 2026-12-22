@@ -122,6 +122,29 @@ impl ApiClient {
         parse_json_response(uri, status, &response_body)
     }
 
+    /// Raw text GET with the supplied headers and no timeout, used by TukUI's
+    /// changelog endpoint, which bypasses ApiClient in Dart. Reqwest adds its
+    /// transport-level `Accept: */*`; this path never forces `application/json`.
+    pub async fn get_text_raw(
+        &self,
+        uri: &Url,
+        headers: &HeaderMap,
+    ) -> Result<(u16, String), ApiError> {
+        let response = self
+            .client
+            .get(uri.clone())
+            .headers(headers.clone())
+            .send()
+            .await
+            .map_err(|error| map_reqwest_error(error, uri))?;
+        let status = response.status().as_u16();
+        let body = response
+            .text()
+            .await
+            .map_err(|error| map_reqwest_error(error, uri))?;
+        Ok((status, body))
+    }
+
     /// Stream a download into `target`, reporting `0..1` progress when the
     /// server supplies a positive Content-Length. Each chunk has its own
     /// timeout, matching Dart's streaming timeout rather than a total-file

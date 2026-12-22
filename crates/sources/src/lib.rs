@@ -5,9 +5,12 @@
 
 pub mod addon_source;
 pub mod api_client;
+mod cache;
 pub mod description;
 pub mod source_registry;
+pub mod tukui_source;
 pub mod wago_source;
+pub mod wowinterface_source;
 pub mod wowup_source;
 
 #[cfg(test)]
