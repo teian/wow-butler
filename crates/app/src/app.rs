@@ -118,7 +118,8 @@ impl Root {
             .unwrap_or_else(|| AppState::with_start_view(AppSettings::default(), None));
         let theme_mode = configured_theme_mode(&state);
         let tray_state = TrayState::new();
-        let (tray_event_tx, mut tray_event_rx) = tokio::sync::mpsc::unbounded_channel::<TrayEvent>();
+        let (tray_event_tx, mut tray_event_rx) =
+            tokio::sync::mpsc::unbounded_channel::<TrayEvent>();
         let mut root = Self {
             services,
             window_handle: window.window_handle(),
@@ -261,7 +262,9 @@ impl Root {
             self.tray_icon = None;
             self.tray_state.set_active(false);
             // If the window was hidden, show it so the app stays reachable.
-            let _ = self.window_handle.update(cx, |_, window, _| window.activate_window());
+            let _ = self
+                .window_handle
+                .update(cx, |_, window, _| window.activate_window());
         }
         cx.notify();
     }

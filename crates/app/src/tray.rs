@@ -190,9 +190,7 @@ impl TrayIcon {
 }
 
 #[cfg(target_os = "linux")]
-fn platform_create(
-    on_event: Arc<dyn Fn(TrayEvent) + Send + Sync>,
-) -> Option<PlatformTray> {
+fn platform_create(on_event: Arc<dyn Fn(TrayEvent) + Send + Sync>) -> Option<PlatformTray> {
     let tray = WowButlerTray { on_event };
     let service = ksni::TrayService::new(tray);
     let handle = service.handle();
@@ -201,9 +199,7 @@ fn platform_create(
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-fn platform_create(
-    on_event: Arc<dyn Fn(TrayEvent) + Send + Sync>,
-) -> Option<PlatformTray> {
+fn platform_create(on_event: Arc<dyn Fn(TrayEvent) + Send + Sync>) -> Option<PlatformTray> {
     use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::TrayIconBuilder;
 
@@ -245,8 +241,6 @@ fn platform_create(
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-fn platform_create(
-    _on_event: Arc<dyn Fn(TrayEvent) + Send + Sync>,
-) -> Option<PlatformTray> {
+fn platform_create(_on_event: Arc<dyn Fn(TrayEvent) + Send + Sync>) -> Option<PlatformTray> {
     None
 }

@@ -1,15 +1,15 @@
 # Parity checklist — Flutter → Rust/GPUI
 
-This document tracks behavioral parity between the Flutter reference app and
-the Rust/GPUI rewrite (`openspec/changes/migrate-to-rust-gpui`). The Flutter
-implementation remains the behavioral oracle until every row is verified.
-**Flutter sources are removed only after every capability below is checked**
-(tasks 8.9/8.10).
+This document tracked behavioral parity between the Flutter reference app and
+the Rust/GPUI rewrite (`openspec/changes/migrate-to-rust-gpui`). **The Flutter
+implementation has been removed** (task 8.10, 2026-12-22) after parity was
+verified (tasks 7.17, 8.8, 8.9). The Flutter source remains available in git
+history for reference.
 
 Legend: [x] verified · [~] partial / spike done · [ ] not started ·
 "auto" = automated test · "manual" = on-platform manual check.
 
-Last updated: 2026-12-22 (tasks 1.4, 7.11–7.16, 8.1–8.7 completed).
+Last updated: 2026-12-22 (Flutter removed, task 8.10 complete).
 
 ## Milestone 0 — bootstrap & feasibility spike results
 
@@ -141,7 +141,7 @@ verification required before it counts as at parity.
 - [x] macOS DMG/zip — manual: task 8.3 (`tool/package-macos.sh` + `packaging/macos/bundle.sh`; needs macOS testing)
 - [x] Version from workspace SemVer — auto: task 8.4 (tested: reads from `Cargo.toml` `[workspace.package]`)
 - [x] Release CI matrix — auto: task 8.5 (`.github/workflows/desktop.yml` rewritten for Rust/Cargo/just)
-- [ ] Remove Flutter after parity — manual: task 8.10 (requires tasks 7.17/8.8/8.9 sign-off)
+- [x] Remove Flutter after parity — done: task 8.10 (2026-12-22)
 
 ## Manual verification required (tasks 7.17, 8.8, 8.9)
 

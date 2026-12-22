@@ -8,8 +8,8 @@ use gpui_kit::*;
 use wow_butler_core::models::{AddonSourceId, AppSettings, WowInstallation};
 
 use crate::design::{
-    BadgeTone, ButtonKind, IconName, TextRole, badge, button, checkbox,
-    current as current_design, small_button, text, toggle,
+    BadgeTone, ButtonKind, IconName, TextRole, badge, button, checkbox, current as current_design,
+    small_button, text, toggle,
 };
 use crate::runtime::AppServices;
 
@@ -82,9 +82,10 @@ impl OnboardingPage {
                     let _ = tx.send(found);
                 }
                 Err(_) => {
-                    services.activity().warning(
-                        format!("In „{}“ wurde kein WoW-Client gefunden.", dir.display()),
-                    );
+                    services.activity().warning(format!(
+                        "In „{}“ wurde kein WoW-Client gefunden.",
+                        dir.display()
+                    ));
                     let _ = tx.send(Vec::new());
                 }
             }
@@ -131,14 +132,12 @@ impl OnboardingPage {
                 .update_settings(|s| {
                     let current = s.selected_installation_id.clone();
                     s.installations = selected.clone();
-                    s.selected_installation_id = if selected
-                        .iter()
-                        .any(|i| Some(&i.id) == current.as_ref())
-                    {
-                        current
-                    } else {
-                        Some(selected[0].id.clone())
-                    };
+                    s.selected_installation_id =
+                        if selected.iter().any(|i| Some(&i.id) == current.as_ref()) {
+                            current
+                        } else {
+                            Some(selected[0].id.clone())
+                        };
                 })
                 .await;
             let _ = tx.send(());
@@ -156,7 +155,11 @@ impl OnboardingPage {
         .detach();
     }
 
-    fn persist(&self, cx: &mut Context<Self>, update: impl FnOnce(&mut AppSettings) + Send + 'static) {
+    fn persist(
+        &self,
+        cx: &mut Context<Self>,
+        update: impl FnOnce(&mut AppSettings) + Send + 'static,
+    ) {
         let services = self.services.clone();
         crate::app::runtime().spawn(async move {
             let _ = services.update_settings(update).await;
@@ -233,26 +236,21 @@ impl Render for OnboardingPage {
                                             .rounded(px(2.0))
                                             .bg(accents.orange),
                                     )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .h(px(3.0))
-                                            .rounded(px(2.0))
-                                            .bg(if step == 2 { accents.orange } else { tokens.track }),
-                                    ),
+                                    .child(div().flex_1().h(px(3.0)).rounded(px(2.0)).bg(
+                                        if step == 2 {
+                                            accents.orange
+                                        } else {
+                                            tokens.track
+                                        },
+                                    )),
                             ),
                     )
                     // Step content
-                    .child(
-                        div()
-                            .px(px(32.0))
-                            .pb(px(24.0))
-                            .child(if step == 1 {
-                                self.render_step_clients(cx)
-                            } else {
-                                self.render_step_sources(cx, &settings)
-                            }),
-                    )
+                    .child(div().px(px(32.0)).pb(px(24.0)).child(if step == 1 {
+                        self.render_step_clients(cx)
+                    } else {
+                        self.render_step_sources(cx, &settings)
+                    }))
                     // Footer
                     .child(
                         div()
@@ -264,52 +262,61 @@ impl Render for OnboardingPage {
                             .bg(tokens.alt)
                             .border_t_1()
                             .border_color(tokens.border)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(text(
-                                        if step == 1 {
-                                            format!(
-                                                "{} von {} Installationen ausgewählt",
-                                                self.checked.len(),
-                                                self.clients.len()
-                                            )
-                                        } else {
-                                            format!(
-                                                "Einstellungen werden in {} gespeichert",
-                                                data_dir.display()
-                                            )
-                                        },
-                                        TextRole::Muted,
-                                        cx,
-                                    )),
-                            )
+                            .child(div().flex_1().min_w_0().child(text(
+                                if step == 1 {
+                                    format!(
+                                        "{} von {} Installationen ausgewählt",
+                                        self.checked.len(),
+                                        self.clients.len()
+                                    )
+                                } else {
+                                    format!(
+                                        "Einstellungen werden in {} gespeichert",
+                                        data_dir.display()
+                                    )
+                                },
+                                TextRole::Muted,
+                                cx,
+                            )))
                             .when(step == 2, |this| {
                                 this.child(
-                                    small_button("onboarding-back", "Zurück", ButtonKind::Outline, false, cx)
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                    small_button(
+                                        "onboarding-back",
+                                        "Zurück",
+                                        ButtonKind::Outline,
+                                        false,
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
                                             this.step = 1;
                                             cx.notify();
-                                        })),
+                                        },
+                                    )),
                                 )
                             })
                             .child(
                                 button(
                                     "onboarding-next",
-                                    if step == 1 { "Weiter" } else { "Addons einlesen" },
+                                    if step == 1 {
+                                        "Weiter"
+                                    } else {
+                                        "Addons einlesen"
+                                    },
                                     ButtonKind::Primary,
                                     self.checked.is_empty(),
                                     cx,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.step == 1 {
-                                        this.step = 2;
-                                        cx.notify();
-                                    } else {
-                                        this.finish(cx);
-                                    }
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if this.step == 1 {
+                                            this.step = 2;
+                                            cx.notify();
+                                        } else {
+                                            this.finish(cx);
+                                        }
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -328,7 +335,10 @@ impl OnboardingPage {
                 let id = client.id.clone();
                 let on = self.checked.contains(&id);
                 let label = client.label.clone();
-                let version = client.game_version.clone().unwrap_or_else(|| client.flavor.label().to_string());
+                let version = client
+                    .game_version
+                    .clone()
+                    .unwrap_or_else(|| client.flavor.label().to_string());
                 let path = client.client_path.clone();
                 let via = install_via(&path);
                 let element_id = format!("onboarding-client-{id}");
@@ -454,47 +464,50 @@ impl OnboardingPage {
         let tokens = current_design(cx).tokens;
         let registry = self.services.sources();
 
-        let source_rows: Vec<AnyElement> = settings
-            .source_priority
-            .iter()
-            .map(|id| {
-                let id = *id;
-                let enabled = !settings.disabled_sources.contains(&id);
-                let unavailable = registry.get(id).and_then(|s| s.unavailable_reason().map(|r| r.to_string()));
-                let hint = unavailable.unwrap_or_else(|| source_hint(id).to_string());
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .px(px(16.0))
-                    .py(px(12.0))
-                    .border_b_1()
-                    .border_color(tokens.border)
-                    .child(badge(id.label(), source_badge_tone(id), cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(13.0))
-                            .text_color(tokens.muted)
-                            .child(hint),
-                    )
-                    .child(
-                        toggle("onboarding-source-toggle", enabled, cx).on_change(cx.listener(move |this, _v: &bool, _, cx| {
-                            this.persist(cx, move |s| {
-                                if enabled {
-                                    if !s.disabled_sources.contains(&id) {
-                                        s.disabled_sources.push(id);
+        let source_rows: Vec<AnyElement> =
+            settings
+                .source_priority
+                .iter()
+                .map(|id| {
+                    let id = *id;
+                    let enabled = !settings.disabled_sources.contains(&id);
+                    let unavailable = registry
+                        .get(id)
+                        .and_then(|s| s.unavailable_reason().map(|r| r.to_string()));
+                    let hint = unavailable.unwrap_or_else(|| source_hint(id).to_string());
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .px(px(16.0))
+                        .py(px(12.0))
+                        .border_b_1()
+                        .border_color(tokens.border)
+                        .child(badge(id.label(), source_badge_tone(id), cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(13.0))
+                                .text_color(tokens.muted)
+                                .child(hint),
+                        )
+                        .child(toggle("onboarding-source-toggle", enabled, cx).on_change(
+                            cx.listener(move |this, _v: &bool, _, cx| {
+                                this.persist(cx, move |s| {
+                                    if enabled {
+                                        if !s.disabled_sources.contains(&id) {
+                                            s.disabled_sources.push(id);
+                                        }
+                                    } else {
+                                        s.disabled_sources.retain(|x| *x != id);
                                     }
-                                } else {
-                                    s.disabled_sources.retain(|x| *x != id);
-                                }
-                            });
-                        })),
-                    )
-                    .into_any_element()
-            })
-            .collect();
+                                });
+                            }),
+                        ))
+                        .into_any_element()
+                })
+                .collect();
 
         let auto_update = settings.auto_update;
         let backup_before = settings.backup_before_update;
@@ -545,13 +558,17 @@ impl OnboardingPage {
                                             .text_color(tokens.fg)
                                             .child("Addons automatisch aktualisieren"),
                                     )
-                                    .child(text("Beim Start und im gewählten Intervall", TextRole::Muted, cx)),
+                                    .child(text(
+                                        "Beim Start und im gewählten Intervall",
+                                        TextRole::Muted,
+                                        cx,
+                                    )),
                             )
-                            .child(
-                                toggle("onboarding-auto-update", auto_update, cx).on_change(cx.listener(move |this, _v: &bool, _, cx| {
+                            .child(toggle("onboarding-auto-update", auto_update, cx).on_change(
+                                cx.listener(move |this, _v: &bool, _, cx| {
                                     this.persist(cx, move |s| s.auto_update = !auto_update);
-                                })),
-                            ),
+                                }),
+                            )),
                     )
                     .child(
                         div()
@@ -572,12 +589,20 @@ impl OnboardingPage {
                                             .text_color(tokens.fg)
                                             .child("WTF-Ordner vor Updates sichern"),
                                     )
-                                    .child(text("Addon-Einstellungen bleiben wiederherstellbar", TextRole::Muted, cx)),
+                                    .child(text(
+                                        "Addon-Einstellungen bleiben wiederherstellbar",
+                                        TextRole::Muted,
+                                        cx,
+                                    )),
                             )
                             .child(
-                                toggle("onboarding-backup-before", backup_before, cx).on_change(cx.listener(move |this, _v: &bool, _, cx| {
-                                    this.persist(cx, move |s| s.backup_before_update = !backup_before);
-                                })),
+                                toggle("onboarding-backup-before", backup_before, cx).on_change(
+                                    cx.listener(move |this, _v: &bool, _, cx| {
+                                        this.persist(cx, move |s| {
+                                            s.backup_before_update = !backup_before
+                                        });
+                                    }),
+                                ),
                             ),
                     ),
             )

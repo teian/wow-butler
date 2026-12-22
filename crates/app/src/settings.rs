@@ -8,13 +8,11 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use wow_butler_core::models::{
-    AddonSourceId, AppSettings, AppThemeMode, ReleaseChannel,
-};
+use wow_butler_core::models::{AddonSourceId, AppSettings, AppThemeMode, ReleaseChannel};
 
 use crate::design::{
-    BadgeTone, ButtonKind, IconName, TextRole, badge, card, current as current_design,
-    icon_button, segmented, small_button, text, toggle,
+    BadgeTone, ButtonKind, IconName, TextRole, badge, card, current as current_design, icon_button,
+    segmented, small_button, text, toggle,
 };
 use crate::runtime::AppServices;
 
@@ -51,7 +49,9 @@ impl SettingsPage {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
         crate::app::runtime().spawn(async move {
             if let Err(error) = services.update_settings(update).await {
-                services.record_error(format!("Einstellung konnte nicht gespeichert werden: {error}"));
+                services.record_error(format!(
+                    "Einstellung konnte nicht gespeichert werden: {error}"
+                ));
             }
             let _ = tx.send(());
         });
@@ -63,7 +63,11 @@ impl SettingsPage {
         .detach();
     }
 
-    fn spawn_task(&self, cx: &mut Context<Self>, task: impl std::future::Future<Output = ()> + Send + 'static) {
+    fn spawn_task(
+        &self,
+        cx: &mut Context<Self>,
+        task: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
         crate::app::runtime().spawn(async move {
             task.await;
@@ -117,9 +121,10 @@ impl SettingsPage {
             };
             match services.add_installations_from_folder(&dir).await {
                 Ok(0) => {
-                    services.activity().warning(
-                        format!("In „{}“ wurde kein WoW-Client gefunden.", dir.display()),
-                    );
+                    services.activity().warning(format!(
+                        "In „{}“ wurde kein WoW-Client gefunden.",
+                        dir.display()
+                    ));
                 }
                 Ok(added) => {
                     let msg = if added == 0 {
@@ -130,7 +135,9 @@ impl SettingsPage {
                     services.activity().info(msg);
                 }
                 Err(error) => {
-                    services.record_error(format!("Installation konnte nicht hinzugefügt werden: {error}"));
+                    services.record_error(format!(
+                        "Installation konnte nicht hinzugefügt werden: {error}"
+                    ));
                 }
             }
         });
@@ -140,7 +147,9 @@ impl SettingsPage {
         let services = self.services.clone();
         self.spawn_task(cx, async move {
             if let Err(error) = services.remove_installation_by_id(&id).await {
-                services.record_error(format!("Installation konnte nicht entfernt werden: {error}"));
+                services.record_error(format!(
+                    "Installation konnte nicht entfernt werden: {error}"
+                ));
             }
         });
     }
@@ -152,23 +161,30 @@ impl SettingsPage {
                 let path = dir.to_string_lossy().into_owned();
                 let result = match target {
                     DirectoryTarget::Downloads => {
-                        services.update_settings(|s| s.downloads_directory = Some(path)).await
+                        services
+                            .update_settings(|s| s.downloads_directory = Some(path))
+                            .await
                     }
                     DirectoryTarget::ZipBackup => {
-                        services.update_settings(|s| {
-                            s.zip_backup.directory = Some(path);
-                            s.zip_backup.enabled = true;
-                        }).await
+                        services
+                            .update_settings(|s| {
+                                s.zip_backup.directory = Some(path);
+                                s.zip_backup.enabled = true;
+                            })
+                            .await
                     }
                     DirectoryTarget::GitRepo => {
-                        services.update_settings(|s| {
-                            s.git_backup.repo_path = Some(path);
-                            s.git_backup.enabled = true;
-                        }).await
+                        services
+                            .update_settings(|s| {
+                                s.git_backup.repo_path = Some(path);
+                                s.git_backup.enabled = true;
+                            })
+                            .await
                     }
                 };
                 if let Err(error) = result {
-                    services.record_error(format!("Ordner konnte nicht gespeichert werden: {error}"));
+                    services
+                        .record_error(format!("Ordner konnte nicht gespeichert werden: {error}"));
                 }
             }
         });
@@ -327,25 +343,31 @@ impl SettingsPage {
                 .child(setting_row(
                     "Automatisch aktualisieren",
                     Some("Gepinnte und ignorierte Addons ausgenommen"),
-                    toggle("set-auto-update", auto_update, cx).on_change(cx.listener(move |this, _value: &bool, _, cx| {
-                        this.persist(cx, move |s| s.auto_update = !auto_update);
-                    })),
+                    toggle("set-auto-update", auto_update, cx).on_change(cx.listener(
+                        move |this, _value: &bool, _, cx| {
+                            this.persist(cx, move |s| s.auto_update = !auto_update);
+                        },
+                    )),
                     cx,
                 ))
                 .child(setting_row(
                     "Beim Start prüfen",
                     Some("Sucht direkt nach dem Öffnen nach Updates"),
-                    toggle("set-check-start", check_on_start, cx).on_change(cx.listener(move |this, _value: &bool, _, cx| {
-                        this.persist(cx, move |s| s.check_on_start = !check_on_start);
-                    })),
+                    toggle("set-check-start", check_on_start, cx).on_change(cx.listener(
+                        move |this, _value: &bool, _, cx| {
+                            this.persist(cx, move |s| s.check_on_start = !check_on_start);
+                        },
+                    )),
                     cx,
                 ))
                 .child(setting_row(
                     "WTF-Ordner vor Updates sichern",
                     None,
-                    toggle("set-backup-before", backup_before, cx).on_change(cx.listener(move |this, _value: &bool, _, cx| {
-                        this.persist(cx, move |s| s.backup_before_update = !backup_before);
-                    })),
+                    toggle("set-backup-before", backup_before, cx).on_change(cx.listener(
+                        move |this, _value: &bool, _, cx| {
+                            this.persist(cx, move |s| s.backup_before_update = !backup_before);
+                        },
+                    )),
                     cx,
                 ))
                 .child(setting_row(
@@ -359,7 +381,11 @@ impl SettingsPage {
                             (1440u32, "24 h".into()),
                             (0u32, "Nie".into()),
                         ],
-                        if [60, 360, 1440, 0].contains(&interval) { interval } else { 360 },
+                        if [60, 360, 1440, 0].contains(&interval) {
+                            interval
+                        } else {
+                            360
+                        },
                         {
                             let weak = weak.clone();
                             move |value: u32, _, cx: &mut App| {
@@ -385,7 +411,11 @@ impl SettingsPage {
                             (8u32, "8".into()),
                             (10u32, "10".into()),
                         ],
-                        if [1, 2, 3, 5, 8, 10].contains(&parallel) { parallel } else { 5 },
+                        if [1, 2, 3, 5, 8, 10].contains(&parallel) {
+                            parallel
+                        } else {
+                            5
+                        },
                         {
                             let weak = weak.clone();
                             move |value: u32, _, cx: &mut App| {
@@ -437,7 +467,9 @@ impl SettingsPage {
             .map(|id| {
                 let id = *id;
                 let enabled = !settings.disabled_sources.contains(&id);
-                let unavailable = registry.get(id).and_then(|s| s.unavailable_reason().map(|r| r.to_string()));
+                let unavailable = registry
+                    .get(id)
+                    .and_then(|s| s.unavailable_reason().map(|r| r.to_string()));
                 let display_hint = unavailable.unwrap_or_else(|| source_hint(id).to_string());
                 let is_available = registry.get(id).map(|s| s.is_available()).unwrap_or(false);
                 let help_url = source_help_url(id);
@@ -452,39 +484,44 @@ impl SettingsPage {
                     .border_color(tokens.border)
                     .child(badge(id.label(), source_badge_tone(id), cx))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .text_color(if is_available { tokens.muted } else { accents.amber })
-                                    .child(display_hint),
-                            ),
+                        div().flex_1().min_w_0().child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(if is_available {
+                                    tokens.muted
+                                } else {
+                                    accents.amber
+                                })
+                                .child(display_hint),
+                        ),
                     )
                     .when_some(help_url, |this, url| {
                         this.child(
                             icon_button("settings-source-help", IconName::Info, "Hilfe", false, cx)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Err(e) = crate::platform::open_url(url) {
-                                        this.services.record_error(format!("Hilfe konnte nicht geöffnet werden: {e}"));
+                                        this.services.record_error(format!(
+                                            "Hilfe konnte nicht geöffnet werden: {e}"
+                                        ));
                                     }
                                     cx.notify();
                                 })),
                         )
                     })
                     .child(
-                        toggle("settings-source-toggle", enabled, cx).on_change(cx.listener(move |this, _value: &bool, _, cx| {
-                            this.persist(cx, move |s| {
-                                if enabled {
-                                    if !s.disabled_sources.contains(&id) {
-                                        s.disabled_sources.push(id);
+                        toggle("settings-source-toggle", enabled, cx).on_change(cx.listener(
+                            move |this, _value: &bool, _, cx| {
+                                this.persist(cx, move |s| {
+                                    if enabled {
+                                        if !s.disabled_sources.contains(&id) {
+                                            s.disabled_sources.push(id);
+                                        }
+                                    } else {
+                                        s.disabled_sources.retain(|x| *x != id);
                                     }
-                                } else {
-                                    s.disabled_sources.retain(|x| *x != id);
-                                }
-                            });
-                        })),
+                                });
+                            },
+                        )),
                     )
                     .into_any_element()
             })
@@ -556,7 +593,11 @@ impl SettingsPage {
         let git_repo = git.repo_path.clone();
         let git_include_files = git.include_addon_files;
         let git_auto_push = git.auto_push;
-        let git_has_remote = git.remote_url.as_ref().map(|u| !u.is_empty()).unwrap_or(false);
+        let git_has_remote = git
+            .remote_url
+            .as_ref()
+            .map(|u| !u.is_empty())
+            .unwrap_or(false);
         let weak = cx.entity().downgrade();
 
         card(
@@ -571,12 +612,13 @@ impl SettingsPage {
                 .child(setting_row(
                     "ZIP-Backups automatisch erstellen",
                     Some("Addons und WTF-Ordner in regelmäßigen Abständen"),
-                    toggle("set-zip-enabled", zip_enabled, cx)
-                        .on_change(cx.listener(move |this, _value: &bool, _, cx| {
+                    toggle("set-zip-enabled", zip_enabled, cx).on_change(cx.listener(
+                        move |this, _value: &bool, _, cx| {
                             if zip_configured {
                                 this.persist(cx, move |s| s.zip_backup.enabled = !zip_enabled);
                             }
-                        })),
+                        },
+                    )),
                     cx,
                 ))
                 .child(setting_row(
@@ -586,15 +628,11 @@ impl SettingsPage {
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(
-                            div()
-                                .max_w(px(300.0))
-                                .child(text(
-                                    zip_dir.unwrap_or_else(|| "Nicht festgelegt".to_string()),
-                                    TextRole::Mono,
-                                    cx,
-                                )),
-                        )
+                        .child(div().max_w(px(300.0)).child(text(
+                            zip_dir.unwrap_or_else(|| "Nicht festgelegt".to_string()),
+                            TextRole::Mono,
+                            cx,
+                        )))
                         .child(
                             small_button("set-zip-dir", "Wählen", ButtonKind::Outline, false, cx)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -616,12 +654,18 @@ impl SettingsPage {
                                 (24u32, "24 h".into()),
                                 (168u32, "Woche".into()),
                             ],
-                            if [6, 24, 168].contains(&zip_interval) { zip_interval } else { 24 },
+                            if [6, 24, 168].contains(&zip_interval) {
+                                zip_interval
+                            } else {
+                                24
+                            },
                             {
                                 let weak = weak.clone();
                                 move |value: u32, _, cx: &mut App| {
                                     let _ = weak.update(cx, |this: &mut SettingsPage, cx| {
-                                        this.persist(cx, move |s| s.zip_backup.interval_hours = value);
+                                        this.persist(cx, move |s| {
+                                            s.zip_backup.interval_hours = value
+                                        });
                                     });
                                 }
                             },
@@ -635,7 +679,11 @@ impl SettingsPage {
                                 (20u32, "20".into()),
                                 (0u32, "Alle".into()),
                             ],
-                            if [5, 10, 20, 0].contains(&zip_retention) { zip_retention } else { 10 },
+                            if [5, 10, 20, 0].contains(&zip_retention) {
+                                zip_retention
+                            } else {
+                                10
+                            },
                             {
                                 let weak = weak.clone();
                                 move |value: u32, _, cx: &mut App| {
@@ -653,10 +701,7 @@ impl SettingsPage {
                     None,
                     segmented(
                         "set-zip-scope",
-                        vec![
-                            (true, "Addons + WTF".into()),
-                            (false, "Nur WTF".into()),
-                        ],
+                        vec![(true, "Addons + WTF".into()), (false, "Nur WTF".into())],
                         zip_include_addons,
                         {
                             let weak = weak.clone();
@@ -676,12 +721,13 @@ impl SettingsPage {
                 .child(setting_row(
                     "Git-Backups automatisch erstellen",
                     Some("Jede Sicherung ist ein Commit mit vollständiger Historie"),
-                    toggle("set-git-enabled", git_enabled, cx)
-                        .on_change(cx.listener(move |this, _value: &bool, _, cx| {
+                    toggle("set-git-enabled", git_enabled, cx).on_change(cx.listener(
+                        move |this, _value: &bool, _, cx| {
                             if git_configured {
                                 this.persist(cx, move |s| s.git_backup.enabled = !git_enabled);
                             }
-                        })),
+                        },
+                    )),
                     cx,
                 ))
                 .child(setting_row(
@@ -691,15 +737,11 @@ impl SettingsPage {
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(
-                            div()
-                                .max_w(px(300.0))
-                                .child(text(
-                                    git_repo.unwrap_or_else(|| "Nicht festgelegt".to_string()),
-                                    TextRole::Mono,
-                                    cx,
-                                )),
-                        )
+                        .child(div().max_w(px(300.0)).child(text(
+                            git_repo.unwrap_or_else(|| "Nicht festgelegt".to_string()),
+                            TextRole::Mono,
+                            cx,
+                        )))
                         .child(
                             small_button("set-git-repo", "Wählen", ButtonKind::Outline, false, cx)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -711,20 +753,25 @@ impl SettingsPage {
                 .child(setting_row(
                     "Addon-Dateien versionieren",
                     Some("Aus: nur die Addon-Liste – Addons lassen sich daraus neu installieren"),
-                    toggle("set-git-include-files", git_include_files, cx).on_change(cx.listener(move |this, _value: &bool, _, cx| {
-                        this.persist(cx, move |s| s.git_backup.include_addon_files = !git_include_files);
-                    })),
+                    toggle("set-git-include-files", git_include_files, cx).on_change(cx.listener(
+                        move |this, _value: &bool, _, cx| {
+                            this.persist(cx, move |s| {
+                                s.git_backup.include_addon_files = !git_include_files
+                            });
+                        },
+                    )),
                     cx,
                 ))
                 .child(setting_row(
                     "Nach jedem Backup pushen",
                     None,
-                    toggle("set-git-auto-push", git_auto_push, cx)
-                        .on_change(cx.listener(move |this, _value: &bool, _, cx| {
+                    toggle("set-git-auto-push", git_auto_push, cx).on_change(cx.listener(
+                        move |this, _value: &bool, _, cx| {
                             if git_has_remote {
                                 this.persist(cx, move |s| s.git_backup.auto_push = !git_auto_push);
                             }
-                        })),
+                        },
+                    )),
                     cx,
                 )),
             cx,
