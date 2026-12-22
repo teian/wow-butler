@@ -15,13 +15,16 @@ mod backups;
 pub mod design;
 mod discover;
 pub mod my_addons;
+pub mod onboarding;
 pub mod paths;
 pub mod platform;
 mod remote;
 mod remote_detail;
 pub mod runtime;
+pub mod settings;
 pub mod shell;
 mod theme;
+pub mod tray;
 mod website_install_dialog;
 
 pub use app::run;

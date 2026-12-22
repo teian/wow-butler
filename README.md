@@ -1,6 +1,6 @@
 # <img src="assets/icon/wow-butler-64.png" width="28" alt=""> WoW Butler
 
-Addon-Manager für World of Warcraft (Flutter, Linux/Windows/macOS) mit dem Funktionsumfang von WowUp.
+Addon-Manager für World of Warcraft (Rust/GPUI, Linux/Windows/macOS) mit dem Funktionsumfang von WowUp.
 
 ## Screenshots
 
@@ -59,10 +59,10 @@ Ohne Token erlaubt GitHub 60 Anfragen pro Stunde, mit Token 5.000.
 ## Entwicklung
 
 ```bash
-mise install          # Flutter-Version aus mise.toml
-flutter pub get
-flutter test
-flutter run -d linux
+mise install          # Rust, just und nfpm aus mise.toml
+just check            # cargo fmt --check + clippy
+just test             # Alle Crate-Tests
+just run              # App starten
 ```
 
 Git-Backups benötigen ein installiertes `git`.
@@ -70,71 +70,60 @@ Git-Backups benötigen ein installiertes `git`.
 ## Desktop-Builds
 
 Release-Builds werden auf dem jeweiligen Betriebssystem erstellt. Voraussetzungen:
-Flutter aus `mise.toml` und die native Toolchain (`flutter doctor`). Portable Archive
-und Prüfsummen entstehen in Dart mit den Projektabhängigkeiten; für die Installer
-kommen pro Plattform Paketierungswerkzeuge hinzu.
+Rust aus `mise.toml` (`mise install` installiert auch `just` und `nfpm`).
 
-- **Linux:** Clang, CMake, Ninja, pkg-config, GTK-3-, X11- und Xi-Entwicklungsbibliotheken
-  (`libgtk-3-dev libx11-dev libxi-dev` bzw. `gtk3-devel libX11-devel libXi-devel`);
-  für die Pakete [nfpm](https://nfpm.goreleaser.com), das `mise install` mitinstalliert.
+- **Linux:** Clang, CMake, Ninja, pkg-config, X11-/Wayland- und OpenGL-Entwicklungsbibliotheken
+  (`libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev libwayland-dev`
+  bzw. entsprechende `*-devel`-Pakete); für die Pakete [nfpm](https://nfpm.goreleaser.com),
+  das `mise install` mitinstalliert. **Kein GTK 3 mehr nötig.**
 - **Windows:** Visual Studio 2022 mit „Desktop development with C++“ und Windows SDK;
-  für die Installer [Inno Setup 6](https://jrsoftware.org/isinfo.php) und das
-  [WiX Toolset v5](https://wixtoolset.org) (`dotnet tool install --global wix --version 5.0.2`).
-- **macOS:** Xcode und seine Command Line Tools; CocoaPods für Plugins, die es benötigen.
-  Das DMG erstellt das mitgelieferte `hdiutil`.
+  für das MSI [nfpm](https://nfpm.goreleaser.com) (unter Windows via `mise install`).
+  **Inno Setup und WiX werden nicht mehr benötigt.**
+- **macOS:** Xcode Command Line Tools (`ditto`, `hdiutil`, `shasum`).
 
 Auf dem jeweiligen System im Projektordner ausführen:
 
 ```bash
-dart run tool/build_desktop.dart linux
-dart run tool/build_desktop.dart windows
-dart run tool/build_desktop.dart macos
+just package              # Baut und verpackt für das aktuelle OS
+just package --skip-build # Vorhandenen Release-Build erneut verpacken
+just package --archive-only # Nur portables Archiv, keine Installer
 ```
-
-Ohne Plattformargument wird das aktuelle Betriebssystem gewählt.
-Mit `--skip-build` wird ein vorhandener Release-Build erneut verpackt,
-mit `--archive-only` entstehen nur die portablen Archive ohne Installer.
-Werkzeuge, die nicht im `PATH` liegen, lassen sich über die Umgebungsvariablen
-`NFPM`, `ISCC` und `WIX` angeben.
 
 Pakete, Installer und ihre SHA-256-Prüfsummen liegen in `dist/`:
 
 | Plattform | Datei | Installation |
 | --- | --- | --- |
-| Debian/Ubuntu | `wow-butler_<version>_<arch>.deb` | `sudo apt install ./<datei>.deb` |
-| Fedora | `wow-butler-<version>-1.<arch>.rpm` | `sudo dnf install ./<datei>.rpm` |
-| Arch Linux | `wow-butler-<version>-1-<arch>.pkg.tar.zst` | `sudo pacman -U <datei>.pkg.tar.zst` |
-| Linux (portabel) | `wow-butler-<version>-linux-<arch>.tar.gz` | entpacken, `wow-butler/wow_butler` starten; braucht GTK 3 |
-| Windows | `wow-butler-<version>-windows-<arch>-setup.exe` | Setup; pro Benutzer oder für alle Benutzer |
-| Windows | `wow-butler-<version>-windows-<arch>.msi` | MSI für alle Benutzer, z. B. für Softwareverteilung |
-| Windows (portabel) | `wow-butler-<version>-windows-<arch>.zip` | entpacken, `wow-butler/wow_butler.exe` starten |
-| macOS | `wow-butler-<version>-macos-<arch>.dmg` | `wow_butler.app` auf „Programme“ ziehen |
-| macOS | `wow-butler-<version>-macos-<arch>.zip` | `wow_butler.app` in „Programme“ verschieben |
+| Debian/Ubuntu | `wow-butler-<version>-<arch>.deb` | `sudo apt install ./<datei>.deb` |
+| Fedora | `wow-butler-<version>-<arch>.rpm` | `sudo dnf install ./<datei>.rpm` |
+| Arch Linux | `wow-butler-<version>-<arch>.pkg.tar.zst` | `sudo pacman -U <datei>.pkg.tar.zst` |
+| Linux (portabel) | `wow-butler-<version>-linux-x64.tar.gz` | entpacken, `wow_butler` starten |
+| Windows (MSI) | `wow-butler-<version>-x64.msi` | MSI für alle Benutzer (ersetzt Inno Setup) |
+| Windows (portabel) | `wow-butler-<version>-windows-x64.zip` | entpacken, `wow_butler.exe` starten |
+| macOS | `wow-butler-<version>-macos-universal.dmg` | `wow_butler.app` auf „Programme“ ziehen |
+| macOS | `wow-butler-<version>-macos-universal.zip` | `wow_butler.app` in „Programme“ verschieben |
 
-Die Version in `pubspec.yaml` ist eine reine SemVer-Version (`MAJOR.MINOR.PATCH`,
-optional `-PRERELEASE`) ohne Buildnummer; der Build bricht sonst ab. Die `-1` in den
-RPM- und Arch-Dateinamen ist die Paketrevision, die beide Formate verlangen, und
-gehört nicht zur App-Version.
+Die Version in `Cargo.toml` (`[workspace.package]`) ist eine reine SemVer-Version
+(`MAJOR.MINOR.PATCH`); der Build bricht sonst ab.
+
+**Windows-Hinweis:** Der Inno-Setup-Installer (`setup.exe`) wurde durch das MSI
+ersetzt. Wer bisher mit Inno Setup installiert hat, deinstalliert das alte Setup
+zuerst und installiert dann das MSI. Die Benutzerdaten bleiben dabei unverändert.
+Das MSI verwendet denselben UpgradeCode wie das frühere WiX-MSI und aktualisiert
+existierende MSI-Installationen direkt.
 
 Die Linux-Pakete installieren die App nach `/usr/lib/wow-butler` mit dem Befehl
-`wow_butler`, Startmenü-Eintrag und Icons; sie hängen von GTK 3 ab und empfehlen
-`git` (Git-Backups) sowie `xdg-desktop-portal` (Ordnerauswahl). Unter Windows und
-Linux beim portablen Archiv den gesamten entpackten Ordner einschließlich Bibliotheken
-und `data/` behalten. Windows benötigt die Microsoft Visual C++ Redistributable für
-die Zielarchitektur.
-macOS wird standardmäßig für Intel und Apple Silicon gebaut (`universal`);
-bei einer lokal konfigurierten Einzelarchitektur heißen die Dateien entsprechend
-`arm64` oder `x64`. Die macOS-App ist für direkte
-Verteilung ohne App Sandbox konfiguriert, damit WoW-Ordner und Git erreichbar sind.
+`wow_butler`, Startmenü-Eintrag und Icons; sie empfehlen `git` (Git-Backups) sowie
+`xdg-desktop-portal` (Ordnerauswahl). Die macOS-App ist für direkte Verteilung
+ohne App Sandbox konfiguriert, damit WoW-Ordner und Git erreichbar sind.
 Die Builds enthalten keine Publisher-Signatur oder Apple-Notarisierung.
 
 Der GitHub-Actions-Workflow `.github/workflows/desktop.yml` baut und prüft alle drei
 Plattformen auf nativen Runnern bei Push, Pull Request und manuellem Start. Nach
 einem erfolgreichen Lauf können die Archive unter **Actions → Desktop builds →
 Artifacts** heruntergeladen werden. Bei einem Tag `v*` werden sie zusätzlich an das
-GitHub-Release angehängt; dessen Beschreibung verlinkt jede Datei samt Prüfsumme
-und Installationshinweis (`.github/scripts/release-notes.sh`), gefolgt von den
-automatisch erzeugten Release Notes. Die Flutter-Version wird aus `mise.toml` gelesen.
+GitHub-Release angehängt; dessen Beschreibung verlinkt jede Datei samt
+Installationshinweis (`.github/scripts/release-notes.sh`), gefolgt von den
+automatisch erzeugten Release Notes.
 
 ## Lizenz
 

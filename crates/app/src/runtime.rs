@@ -251,6 +251,82 @@ impl AppServices {
         Ok(())
     }
 
+    /// Detect new WoW installations and add them to settings. Returns the
+    /// number of newly added installations.
+    pub async fn detect_and_add_installations(&self) -> Result<usize, String> {
+        let mut settings = self.settings.lock().unwrap().clone();
+        let count = self
+            .installation_manager
+            .detect_installations(&mut settings)
+            .await
+            .map_err(|e| e.to_string())?;
+        self.storage
+            .save_settings(&settings)
+            .await
+            .map_err(|e| e.to_string())?;
+        *self.settings.lock().unwrap() = settings.clone();
+        self.refresh_state_from_settings(&settings);
+        Ok(count)
+    }
+
+    /// Add installations found from a user-selected folder. Returns the number
+    /// of newly added installations.
+    pub async fn add_installations_from_folder(
+        &self,
+        dir: &std::path::Path,
+    ) -> Result<usize, String> {
+        let found = self
+            .installation_manager
+            .detector()
+            .from_user_path(dir)
+            .await
+            .map_err(|e| e.to_string())?;
+        if found.is_empty() {
+            return Ok(0);
+        }
+        let mut settings = self.settings.lock().unwrap().clone();
+        let added = self
+            .installation_manager
+            .add_installations(&mut settings, &found)
+            .await
+            .map_err(|e| e.to_string())?;
+        self.storage
+            .save_settings(&settings)
+            .await
+            .map_err(|e| e.to_string())?;
+        *self.settings.lock().unwrap() = settings.clone();
+        self.refresh_state_from_settings(&settings);
+        Ok(added)
+    }
+
+    /// Remove an installation from settings by id.
+    pub async fn remove_installation_by_id(&self, id: &str) -> Result<(), String> {
+        let mut settings = self.settings.lock().unwrap().clone();
+        self.installation_manager
+            .remove_installation(&mut settings, id)
+            .await
+            .map_err(|e| e.to_string())?;
+        self.storage
+            .save_settings(&settings)
+            .await
+            .map_err(|e| e.to_string())?;
+        *self.settings.lock().unwrap() = settings.clone();
+        self.refresh_state_from_settings(&settings);
+        Ok(())
+    }
+
+    fn refresh_state_from_settings(&self, settings: &AppSettings) {
+        let mut state = self.state.lock().unwrap();
+        state.selected_installation_id = settings
+            .selected_installation()
+            .map(|installation| installation.id.clone());
+        state.theme_mode = settings.theme_mode;
+        if state.view == AppView::Installed && settings.installations.is_empty() {
+            state.view = AppView::Onboarding;
+        }
+        state.settings = settings.clone();
+    }
+
     fn log_sink(&self) -> LogSink {
         let activity = self.activity.clone();
         Arc::new(move |level, message, toast| {

@@ -1,0 +1,41 @@
+# nfpm configuration for WoW Butler Windows MSI.
+# __VERSION__, __MSI_VERSION__ and __ARCH__ are substituted by tool/package-windows.ps1.
+# Uses the same UpgradeCode as the old WiX MSI for in-place upgrades.
+name: wow-butler
+arch: __ARCH__
+version: __MSI_VERSION__
+maintainer: Frank Gehann <https://github.com/teian/wow-butler>
+description: |
+  World of Warcraft Addon Manager.
+  Manage addons across CurseForge, Wago, WowUp Hub, TukUI, WoWInterface
+  and GitHub. ZIP and Git backups, automatic updates, German UI.
+vendor: Frank Gehann
+homepage: https://github.com/teian/wow-butler
+license: GPL-3.0-only
+
+contents:
+  - src: app/wow_butler.exe
+    dst: /wow_butler.exe
+  - src: app/LICENSE
+    dst: /LICENSE
+  - src: app/wow-butler.ico
+    dst: /wow-butler.ico
+
+msi:
+  # Same UpgradeCode as the old WiX MSI (19C7E1D8-478D-48A7-807F-EE8673CF7A25)
+  # so existing WiX MSI installs upgrade in place.
+  upgrade_code: 19C7E1D8-478D-48A7-807F-EE8673CF7A25
+  # Per-machine install (matches the old MSI default).
+  scope: perMachine
+  # Display version shown in Add/Remove Programs (keeps full SemVer).
+  display_version: __VERSION__
+  # Start Menu shortcut.
+  shortcuts:
+    - target: /wow_butler.exe
+      name: WoW Butler
+      location: ProgramMenu
+      icon: /wow-butler.ico
+      arguments: ""
+      working_dir: ""
+  # Icon shown in Add/Remove Programs.
+  icon: app/wow-butler.ico

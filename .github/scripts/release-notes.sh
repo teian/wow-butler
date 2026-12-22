@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Prints the release description: a table that links every build artifact
-# with its checksum, followed by GitHub's generated notes.
+# Prints the release description: a table that links every build artifact,
+# followed by GitHub's generated notes.
 #
 # Usage: release-notes.sh <tag> <owner/repo> <dist dir> [generated notes file]
 #
@@ -23,12 +23,12 @@ categories=(
   'Fedora / RHEL|`sudo dnf install ./FILE`'
   'Debian / Ubuntu|`sudo apt install ./FILE`'
   'Arch Linux|`sudo pacman -U FILE`'
-  'Linux (portable)|Extract, run `wow-butler/wow_butler`'
-  'Windows (installer)|Run it; per user or for all users'
+  'Linux (portable)|Extract, run `wow_butler`'
   'Windows (MSI)|Double-click or `msiexec /i FILE`'
-  'Windows (portable)|Extract, run `wow-butler\wow_butler.exe`'
+  'Windows (portable)|Extract, run `wow_butler.exe`'
   'macOS (DMG)|Open, drag the app to Applications'
   'macOS (ZIP)|Extract, move the app to Applications'
+  'Checksums|Verify with `sha256sum -c FILE`'
   'Other|'
 )
 
@@ -38,12 +38,12 @@ category_of() {
     *.rpm) echo 0 ;;
     *.deb) echo 1 ;;
     *.pkg.tar.zst) echo 2 ;;
-    *-linux-*.tar.gz) echo 3 ;;
-    *-setup.exe) echo 4 ;;
-    *.msi) echo 5 ;;
-    *-windows-*.zip) echo 6 ;;
-    *.dmg) echo 7 ;;
-    *-macos-*.zip) echo 8 ;;
+    *linux*.tar.gz) echo 3 ;;
+    *.msi) echo 4 ;;
+    *windows*.zip) echo 5 ;;
+    *.dmg) echo 6 ;;
+    *macos*.zip) echo 7 ;;
+    *SHA256SUMS*) echo 8 ;;
     *) echo 9 ;;
   esac
 }
@@ -55,14 +55,10 @@ while IFS= read -r file; do
   index=$(category_of "$name")
   IFS='|' read -r label hint <<<"${categories[$index]}"
   url="$base/$(urlencode "$name")"
-  checksum="—"
-  if [[ -f "$file.sha256" ]]; then
-    checksum="[SHA-256]($url.sha256)"
-  fi
   install=${hint//FILE/$name}
-  rows[$index]+="| $label | [$name]($url) | $checksum | $install |"$'\n'
+  rows[$index]+="| $label | [$name]($url) | $install |"$'\n'
   found=1
-done < <(find "$dist" -maxdepth 1 -type f ! -name '*.sha256' | sort)
+done < <(find "$dist" -maxdepth 1 -type f | sort)
 
 if [[ $found -eq 0 ]]; then
   echo "No build artifacts in $dist" >&2
@@ -71,14 +67,18 @@ fi
 
 echo "## Downloads"
 echo
-echo "| Platform | File | Checksum | Install |"
-echo "| --- | --- | --- | --- |"
+echo "| Platform | File | Install |"
+echo "| --- | --- | --- |"
 for index in "${!categories[@]}"; do
   printf '%s' "${rows[$index]:-}"
 done
 echo
-echo "The builds are not signed or notarized. Verify a download with"
-echo "\`sha256sum -c <file>.sha256\`."
+echo "The builds are not signed or notarized. Verify downloads with the"
+echo "included `SHA256SUMS.txt` files."
+echo
+echo "**Windows note:** The Inno Setup `setup.exe` installer has been replaced"
+echo "by the MSI. If you previously installed via Inno Setup, uninstall it"
+echo "first, then install the MSI. Your data is not affected."
 
 if [[ -n "$notes" && -s "$notes" ]]; then
   echo

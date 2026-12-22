@@ -12,7 +12,7 @@ jobs:
   build:
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -22,7 +22,7 @@ jobs:
           - target: windows
             runner: windows-2022
           - target: macos
-            runner: macos-26
+            runner: macos-14
     defaults:
       run:
         shell: bash
@@ -33,59 +33,39 @@ jobs:
         if: matrix.target == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libx11-dev libxi-dev
+          sudo apt-get install -y clang cmake ninja-build pkg-config \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev \
+            libgl1-mesa-dev libglu1-mesa-dev libxkbcommon-dev \
+            libwayland-dev libxkbcommon-x11-dev
 
-      - name: Install nfpm
-        if: matrix.target == 'linux'
-        env:
-          NFPM_VERSION: 2.48.0
-          NFPM_SHA256: 6d7f9a28b2f397934403950fcbba83f598b08d02edbe79a0815b3b4897341750
-        run: |
-          archive="$RUNNER_TEMP/nfpm.tar.gz"
-          curl -fsSL -o "$archive" \
-            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
-          echo "$NFPM_SHA256  $archive" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/nfpm"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/nfpm" nfpm
-          echo "NFPM=$RUNNER_TEMP/nfpm/nfpm" >> "$GITHUB_ENV"
+      - name: Install mise
+        uses: jdx/mise-action@main
 
-      # Inno Setup 6 is preinstalled on the Windows runner image.
-      - name: Install WiX Toolset
-        if: matrix.target == 'windows'
-        run: |
-          dotnet tool install wix --version 5.0.2 --tool-path "$RUNNER_TEMP/wix"
-          echo "WIX=$RUNNER_TEMP/wix/wix.exe" >> "$GITHUB_ENV"
+      - name: Install pinned tools (rust, just, nfpm)
+        run: mise install
 
-      - name: Read Flutter version
-        id: flutter-version
-        run: |
-          version=$(sed -n 's/^flutter *= *{ *version *= *"\([^"]*\)".*/\1/p' mise.toml)
-          if [ -z "$version" ]; then
-            echo "mise.toml is missing the flutter version" >&2
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+      - name: Cache cargo registry
+        uses: actions/cache@main
         with:
-          flutter-version: ${{ steps.flutter-version.outputs.version }}
-          channel: stable
-          cache: true
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
 
-      - name: Enable desktop target
-        run: flutter config --enable-${{ matrix.target }}-desktop
+      - name: Check (fmt + clippy)
+        run: mise exec -- just check
 
-      - name: Resolve dependencies
-        run: flutter pub get --enforce-lockfile
+      - name: Test (headless crates)
+        run: mise exec -- cargo test -p wow-butler-core -p wow-butler-sources -p wow-butler-services
 
-      - name: Analyze
-        run: flutter analyze
-
-      - name: Test
-        run: flutter test
+      - name: Test (app)
+        run: mise exec -- cargo test -p wow-butler-app
 
       - name: Build and package
-        run: dart run tool/build_desktop.dart ${{ matrix.target }}
+        run: mise exec -- just package
 
       - name: Upload packages and checksums
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -112,9 +92,6 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # The description links every artifact, followed by GitHub's generated
-      # notes. It is rebuilt on every run, so re-running a release keeps the
-      # table in sync with the attached files.
       - name: Write release notes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -124,8 +101,6 @@ jobs:
           .github/scripts/release-notes.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" \
             dist "$RUNNER_TEMP/generated.md" > "$RUNNER_TEMP/notes.md"
 
-      # The assets are attached before the description that links them is
-      # published, so the links never point at missing files.
       - name: Create release and attach assets
         env:
           GH_TOKEN: ${{ github.token }}

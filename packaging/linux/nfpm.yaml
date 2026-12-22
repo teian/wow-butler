@@ -1,0 +1,61 @@
+# nfpm configuration for WoW Butler Linux packages (deb, rpm, Arch).
+# __VERSION__ and __ARCH__ are substituted by tool/package-linux.sh.
+name: wow-butler
+arch: __ARCH__
+platform: linux
+version: __VERSION__
+section: games
+priority: optional
+maintainer: Frank Gehann <https://github.com/teian/wow-butler>
+description: |
+  World of Warcraft Addon Manager.
+  Manage addons across CurseForge, Wago, WowUp Hub, TukUI, WoWInterface
+  and GitHub. ZIP and Git backups, automatic updates, German UI.
+vendor: Frank Gehann
+homepage: https://github.com/teian/wow-butler
+license: GPL-3.0-only
+
+depends:
+  - libc6
+  - libgcc-s1
+  - libstdc++6
+recommends:
+  - git
+  - xdg-desktop-portal
+
+contents:
+  - src: usr/lib/wow-butler/wow_butler
+    dst: /usr/lib/wow-butler/wow_butler
+    file_info:
+      mode: 0755
+  - src: /usr/lib/wow-butler/wow_butler
+    dst: /usr/bin/wow_butler
+    type: symlink
+  - src: usr/share/applications/wow-butler.desktop
+    dst: /usr/share/applications/wow-butler.desktop
+    file_info:
+      mode: 0644
+  - src: usr/share/icons/hicolor/256x256/apps/wow-butler.png
+    dst: /usr/share/icons/hicolor/256x256/apps/wow-butler.png
+    file_info:
+      mode: 0644
+  - src: usr/share/icons/hicolor/128x128/apps/wow-butler.png
+    dst: /usr/share/icons/hicolor/128x128/apps/wow-butler.png
+    file_info:
+      mode: 0644
+  - src: usr/share/doc/wow-butler/LICENSE
+    dst: /usr/share/doc/wow-butler/LICENSE
+    file_info:
+      mode: 0644
+
+overrides:
+  rpm:
+    depends:
+      - glibc
+      - libgcc
+      - libstdc++
+  deb:
+    depends:
+      - libc6
+      - libgcc-s1
+      - libstdc++6

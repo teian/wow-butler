@@ -1,23 +1,16 @@
 //! Platform data/directory resolution matching Flutter's `path_provider`.
 //!
-//! The Flutter app stores its data in `<application support dir>/data`:
+//! The app stores its data in `<application support dir>/data`:
 //! `settings.json`, `addons/<installationId>.json`, `backups/`, `cache/`.
-//! These helpers resolve the same locations so existing user data is reused
-//! without migration (task 1.7; see `docs/parity.md`).
 //!
-//! Verified on Linux against the real Flutter data directory
-//! (`~/.local/share/de.fgehann.wow_butler/data`). The macOS/Windows application
-//! ids are the bundle/product ids used by the Flutter runners and are to be
-//! re-confirmed on those platforms (they are the milestone 0 open question).
+//! **App ID changed from `de.fgehann.wow_butler` to `wow-butler`** — existing
+//! Flutter-era data at `~/.local/share/de.fgehann.wow_butler/data/` must be
+//! manually migrated to `~/.local/share/wow-butler/data/`.
 
 use std::path::PathBuf;
 
-/// Linux / Windows application id (desktop entry / product name).
-#[cfg(not(target_os = "macos"))]
-const APP_ID: &str = "de.fgehann.wow_butler";
-/// macOS bundle id (CFBundleIdentifier of the Flutter runner).
-#[cfg(target_os = "macos")]
-const APP_ID: &str = "de.fgehann.wowButler";
+/// Application id for data directory and window identity.
+const APP_ID: &str = "wow-butler";
 
 /// The application support directory (`path_provider` /
 /// `getApplicationSupportDirectory`), without the trailing `data`.
@@ -72,18 +65,12 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_matches_flutter_path_provider() {
-        // path_provider on Linux: $XDG_DATA_HOME/<app id> or ~/.local/share/<app id>.
+    fn linux_data_dir_uses_app_id() {
         let home = std::env::var("HOME").expect("HOME set");
         let expected = dirs::data_dir()
             .unwrap_or_else(|| PathBuf::from(&home).join(".local/share"))
-            .join("de.fgehann.wow_butler")
+            .join("wow-butler")
             .join("data");
         assert_eq!(data_dir(), expected);
-        // The real Flutter data directory exists on the dev machine; the Rust
-        // resolution must point at the same place (no migration).
-        if expected.exists() {
-            assert!(expected.join("settings.json").exists());
-        }
     }
 }

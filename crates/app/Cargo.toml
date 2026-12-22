@@ -41,6 +41,17 @@ open = "5"
 url = "2"
 futures = "0.3"
 
+# System tray (tasks 1.4, 7.13). Linux uses ksni StatusNotifierItem over
+# D-Bus with a NameHasOwner host check (no GTK). Windows/macOS use
+# tray-icon + muda.
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = "0.2"
+dbus = "0.9"
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+tray-icon = "0.19"
+muda = "0.15"
+
 [dev-dependencies]
 async-trait = "0.1"
 tempfile = "3"

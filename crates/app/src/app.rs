@@ -26,14 +26,17 @@ use crate::design::{
 };
 use crate::discover::{DiscoverContext, DiscoverEvent, DiscoverPage, DiscoverWebsite};
 use crate::my_addons::{MyAddonsEvent, MyAddonsPage};
+use crate::onboarding::OnboardingPage;
 use crate::remote::RemoteDetailsCache;
 use crate::remote_detail::{RemoteDetailEvent, RemoteDetailPage};
 use crate::runtime::{AppServices, AppState, AppView, InitError};
+use crate::settings::SettingsPage;
 use crate::shell::{
     installation_version, is_onboarding, queue_stage_style, queue_summary, shell_color,
     status_summary, subtitle_for, version_transition, view_label,
 };
 use crate::theme::{Accents, FONT_MONO, FONT_SANS, ThemeMode, Tokens, fl};
+use crate::tray::{TrayEvent, TrayIcon, TrayState, detect_tray_host};
 use crate::website_install_dialog::{
     WebsiteDialogEvent, WebsiteInstallContext, WebsiteInstallDialog,
 };
@@ -86,12 +89,19 @@ pub struct Root {
     _remote_detail_subscription: Option<Subscription>,
     backups_page: Option<Entity<BackupsPage>>,
     _backups_subscription: Option<Subscription>,
+    settings_page: Option<Entity<SettingsPage>>,
+    onboarding_page: Option<Entity<OnboardingPage>>,
     website_dialog: Option<Entity<WebsiteInstallDialog>>,
     website_dialog_id: Option<DialogId>,
     _website_dialog_subscription: Option<Subscription>,
     queue_expanded: bool,
     _activity_task: Option<Task<()>>,
     _controller_update_task: Option<Task<()>>,
+    tray_state: TrayState,
+    tray_icon: Option<TrayIcon>,
+    tray_event_tx: tokio::sync::mpsc::UnboundedSender<TrayEvent>,
+    _tray_event_task: Option<Task<()>>,
+    scheduler: Option<wow_butler_services::Scheduler>,
 }
 
 impl Root {
@@ -107,6 +117,8 @@ impl Root {
             .map(|services| services.state())
             .unwrap_or_else(|| AppState::with_start_view(AppSettings::default(), None));
         let theme_mode = configured_theme_mode(&state);
+        let tray_state = TrayState::new();
+        let (tray_event_tx, mut tray_event_rx) = tokio::sync::mpsc::unbounded_channel::<TrayEvent>();
         let mut root = Self {
             services,
             window_handle: window.window_handle(),
@@ -132,16 +144,37 @@ impl Root {
             _remote_detail_subscription: None,
             backups_page: None,
             _backups_subscription: None,
+            settings_page: None,
+            onboarding_page: None,
             website_dialog: None,
             website_dialog_id: None,
             _website_dialog_subscription: None,
             queue_expanded: true,
             _activity_task: None,
             _controller_update_task: None,
+            tray_state: tray_state.clone(),
+            tray_icon: None,
+            tray_event_tx,
+            _tray_event_task: None,
+            scheduler: None,
         };
         root.subscribe_activity(cx);
         root.ensure_controllers(cx);
         root.subscribe_controller_updates(cx);
+        root.subscribe_tray_events(cx, &mut tray_event_rx);
+
+        // Intercept window close: when the tray is active and minimizeToTray
+        // is enabled, hide (minimize) instead of quitting (tasks 1.4, 7.13).
+        let close_tray_state = tray_state.clone();
+        window.on_window_should_close(cx, move |window, _cx| {
+            if close_tray_state.is_active() {
+                window.minimize_window();
+                false // prevent close
+            } else {
+                true // allow close
+            }
+        });
+
         let system_dark = is_system_dark(window);
         apply_theme(cx, root.theme_mode, system_dark);
         root
@@ -168,6 +201,105 @@ impl Root {
                 }
             }
         }));
+    }
+
+    /// Forward tray menu events into the GPUI foreground (tasks 1.4, 7.13).
+    fn subscribe_tray_events(
+        &mut self,
+        cx: &mut Context<Self>,
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<TrayEvent>,
+    ) {
+        let mut rx = std::mem::replace(rx, tokio::sync::mpsc::unbounded_channel().1);
+        self._tray_event_task = Some(cx.spawn(async move |weak, cx| {
+            loop {
+                match rx.recv().await {
+                    Some(TrayEvent::Open) => {
+                        let _ = weak.update_in(cx, |_, window, cx| {
+                            window.activate_window();
+                            cx.notify();
+                        });
+                    }
+                    Some(TrayEvent::CheckUpdates) => {
+                        let _ = weak.update_in(cx, |root, _, cx| {
+                            root.check_all_for_updates(cx);
+                        });
+                    }
+                    Some(TrayEvent::Quit) => {
+                        let _ = weak.update_in(cx, |_, window, cx| {
+                            window.remove_window();
+                            cx.quit();
+                        });
+                        break;
+                    }
+                    None => break,
+                }
+            }
+        }));
+    }
+
+    /// Create or destroy the tray icon to match the current settings and host
+    /// availability. Called after initialization and whenever `minimizeToTray`
+    /// changes (tasks 1.4, 7.13).
+    fn sync_tray(&mut self, cx: &mut Context<Self>) {
+        let Some(services) = &self.services else {
+            return;
+        };
+        let settings = services.settings();
+        let want_tray = settings.minimize_to_tray;
+        let host_available = detect_tray_host();
+        self.tray_state.set_available(host_available);
+
+        if want_tray && host_available && self.tray_icon.is_none() {
+            let tx = self.tray_event_tx.clone();
+            self.tray_icon = TrayIcon::new(move |event| {
+                let _ = tx.send(event);
+            });
+            if self.tray_icon.is_some() {
+                self.tray_state.set_active(true);
+            }
+        } else if (!want_tray || !host_available) && self.tray_icon.is_some() {
+            self.tray_icon = None;
+            self.tray_state.set_active(false);
+            // If the window was hidden, show it so the app stays reachable.
+            let _ = self.window_handle.update(cx, |_, window, _| window.activate_window());
+        }
+        cx.notify();
+    }
+
+    /// Trigger an update check for all installations (tray "Updates prüfen").
+    fn check_all_for_updates(&self, cx: &mut Context<Self>) {
+        let Some(services) = self.services.clone() else {
+            return;
+        };
+        for installation in services.settings().installations {
+            let controller = services.addons_controller(&installation);
+            runtime().spawn(async move {
+                controller.check_updates(false).await;
+            });
+        }
+        cx.notify();
+    }
+
+    /// Start the background scheduler (task 7.15). Runs ZIP/Git backups and
+    /// periodic update checks on the tokio runtime; keeps running while the
+    /// window is hidden in the tray. Only ZIP/Git `lastRunAt` persists; the
+    /// update-check clock is session-only.
+    fn start_scheduler(&mut self) {
+        if self.scheduler.is_some() {
+            return;
+        }
+        let Some(services) = self.services.clone() else {
+            return;
+        };
+        let backup = services.backup_controller();
+        let scheduler = services.scheduler(backup);
+        // `Scheduler::start` spawns its own tokio tasks; launch from the
+        // shared runtime so the timers live on the multi-thread pool.
+        let s = scheduler.clone();
+        runtime().spawn(async move {
+            s.start();
+        });
+        self.scheduler = Some(scheduler);
     }
 
     /// Refresh mutable controller state at a throttled repaint rate. Log
@@ -552,6 +684,33 @@ impl Root {
         self._backups_subscription = Some(subscription);
     }
 
+    fn sync_settings_page(&mut self, cx: &mut Context<Self>) {
+        if self.settings_page.is_none() && self.state.view != AppView::Settings {
+            return;
+        }
+        let Some(services) = self.services.clone() else {
+            return;
+        };
+        if self.settings_page.is_none() {
+            self.settings_page = Some(cx.new(|cx| SettingsPage::new(services, cx)));
+        }
+    }
+
+    fn sync_onboarding_page(&mut self, cx: &mut Context<Self>) {
+        let onboarding = is_onboarding(&self.state);
+        if self.onboarding_page.is_none() && !onboarding {
+            return;
+        }
+        let Some(services) = self.services.clone() else {
+            return;
+        };
+        if onboarding && self.onboarding_page.is_none() {
+            self.onboarding_page = Some(cx.new(|cx| OnboardingPage::new(services, cx)));
+        } else if !onboarding {
+            self.onboarding_page = None;
+        }
+    }
+
     fn open_website_install(
         &mut self,
         remote: RemoteAddon,
@@ -730,6 +889,8 @@ impl Root {
                 self.initial_error = None;
                 self.ensure_controllers(cx);
                 self.subscribe_controller_updates(cx);
+                self.sync_tray(cx);
+                self.start_scheduler();
             }
             Some(Err(error)) => {
                 let message = format!("Initialisierung fehlgeschlagen: {error}");
@@ -768,6 +929,7 @@ impl Root {
             if let Some(error) = rx.recv().await {
                 let _ = weak.update(cx, |root, cx| {
                     root.refresh_state();
+                    root.sync_tray(cx);
                     if let Some(error) = error {
                         root.activity.error(format!("{error_prefix}: {error}"));
                     }
@@ -969,7 +1131,16 @@ impl Root {
                 IconName::X,
                 11.0,
                 accents,
-                cx.listener(|_, _, window, _| window.remove_window()),
+                cx.listener(|this, _, window, _| {
+                    // When close-to-tray is active, hide instead of quitting
+                    // (tasks 1.4, 7.13). The OS-level close path is handled by
+                    // `on_window_should_close` registered in `Root::new`.
+                    if this.tray_state.is_active() {
+                        window.minimize_window();
+                    } else {
+                        window.remove_window();
+                    }
+                }),
             ))
     }
 
@@ -995,7 +1166,16 @@ impl Root {
             )
     }
 
-    fn render_onboarding(&self, tokens: &Tokens) -> impl IntoElement {
+    fn render_onboarding(&self, _tokens: &Tokens) -> AnyElement {
+        if let Some(page) = &self.onboarding_page {
+            return div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .child(page.clone())
+                .into_any_element();
+        }
         div()
             .flex_1()
             .flex()
@@ -1007,15 +1187,9 @@ impl Root {
                 div()
                     .text_size(px(24.))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(tokens.fg)
                     .child("Einrichtung"),
             )
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .text_color(tokens.muted)
-                    .child(ui::CONTENT_PLACEHOLDER),
-            )
+            .into_any_element()
     }
 
     fn render_content(&self, tokens: &Tokens) -> AnyElement {
@@ -1065,6 +1239,17 @@ impl Root {
         }
         if self.state.view == AppView::Backups {
             if let Some(page) = &self.backups_page {
+                return div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .child(page.clone())
+                    .into_any_element();
+            }
+        }
+        if self.state.view == AppView::Settings {
+            if let Some(page) = &self.settings_page {
                 return div()
                     .flex_1()
                     .flex()
@@ -1856,6 +2041,8 @@ impl Render for Root {
         self.sync_detail_page(cx);
         self.sync_remote_detail_page(cx);
         self.sync_backups_page(cx);
+        self.sync_settings_page(cx);
+        self.sync_onboarding_page(cx);
         let system_dark = is_system_dark(window);
         let is_dark = self.is_dark(system_dark);
         let tokens = Tokens::for_mode(self.theme_mode, system_dark);
@@ -1928,7 +2115,12 @@ pub fn run() {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(1040.), px(640.))),
                     titlebar: None,
-                    app_id: Some("de.fgehann.wow_butler".into()),
+                    // On Linux, `titlebar: None` does not suppress the native
+                    // server-side decorations. `WindowDecorations::Client`
+                    // tells the window manager to let the app draw its own
+                    // title bar (matches macOS/Windows `titlebar: None`).
+                    window_decorations: Some(WindowDecorations::Client),
+                    app_id: Some("wow-butler".into()),
                     ..Default::default()
                 },
                 cx,
