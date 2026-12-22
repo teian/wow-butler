@@ -1,0 +1,13 @@
+//! WoW Butler desktop application (GPUI/gpui-kit UI) and composition root.
+//!
+//! Only this crate depends on GPUI/gpui-kit. `gpui-kit` is the umbrella crate
+//! that re-exports the matching `gpui` at its root, so `use gpui_kit::*` is the
+//! GPUI API. The `extern crate ... as gpui` alias lets GPUI's derive macros
+//! (which spell paths as `gpui::...`) resolve through the facade.
+
+extern crate gpui_kit as gpui;
+
+mod app;
+mod theme;
+
+pub use app::run;

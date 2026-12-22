@@ -1,0 +1,280 @@
+//! Root GPUI view and window setup for the milestone 0 window prototype.
+//!
+//! Implements task 1.3: a frameless 1260x800 (min 1040x640) centered window
+//! with a custom 40px title bar (drag region, theme toggle, minimize /
+//! maximize / close), light/dark token theming and the bundled Noto fonts.
+
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use gpui_kit::*;
+
+use crate::theme::{Accents, FONT_SANS, ThemeMode, Tokens};
+
+/// Embedded bundled assets (repo-root `assets/`). Proper asset-source
+/// embedding arrives with the design-system milestone; `include_bytes!` keeps
+/// the prototype self-contained.
+mod assets {
+    pub const FONT_SANS_REGULAR: &[u8] =
+        include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf");
+    pub const FONT_SANS_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Medium.ttf");
+    pub const FONT_SANS_SEMIBOLD: &[u8] =
+        include_bytes!("../../../assets/fonts/NotoSans-SemiBold.ttf");
+    pub const FONT_SANS_BOLD: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Bold.ttf");
+    pub const FONT_MONO_REGULAR: &[u8] =
+        include_bytes!("../../../assets/fonts/NotoSansMono-Regular.ttf");
+    pub const ICON_DARK: &[u8] = include_bytes!("../../../assets/icon/wow-butler-64.png");
+    pub const ICON_LIGHT: &[u8] = include_bytes!("../../../assets/icon/wow-butler-light-64.png");
+}
+
+/// Root view: owns the theme mode and the title-bar subtitle.
+pub struct Root {
+    theme_mode: ThemeMode,
+    subtitle: SharedString,
+    icon_dark: Arc<Image>,
+    icon_light: Arc<Image>,
+}
+
+impl Root {
+    pub fn new(_window: &mut Window, _cx: &mut Context<Self>) -> Self {
+        // Initial theme: `system` (the settings default) unless the
+        // WOW_BUTLER_THEME dev/parity hook overrides it (light|dark|system).
+        let theme_mode = match std::env::var("WOW_BUTLER_THEME").as_deref() {
+            Ok("light") => ThemeMode::Light,
+            Ok("dark") => ThemeMode::Dark,
+            _ => ThemeMode::System,
+        };
+        Self {
+            theme_mode,
+            subtitle: "Meine Addons".into(),
+            icon_dark: Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                assets::ICON_DARK.to_vec(),
+            )),
+            icon_light: Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                assets::ICON_LIGHT.to_vec(),
+            )),
+        }
+    }
+
+    fn is_dark(&self, system_dark: bool) -> bool {
+        match self.theme_mode {
+            ThemeMode::Dark => true,
+            ThemeMode::Light => false,
+            ThemeMode::System => system_dark,
+        }
+    }
+
+    /// The custom 40px title bar.
+    fn render_title_bar(
+        &self,
+        cx: &mut Context<Self>,
+        tokens: &Tokens,
+        accents: &Accents,
+        is_dark: bool,
+    ) -> impl IntoElement {
+        let icon = if is_dark {
+            self.icon_dark.clone()
+        } else {
+            self.icon_light.clone()
+        };
+        let subtitle = self.subtitle.clone();
+
+        div()
+            .flex()
+            .items_center()
+            .w_full()
+            .h(px(40.))
+            .pl(px(14.))
+            .pr(px(10.))
+            .bg(tokens.side)
+            .border_b_1()
+            .border_color(tokens.line)
+            // Drag region: everything left of the window controls moves the
+            // window. Buttons are siblings, so clicking them never drags.
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .h_full()
+                    .gap(px(12.))
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.start_window_move();
+                    })
+                    .child(
+                        img(ImageSource::Image(icon))
+                            .w(px(20.))
+                            .h(px(20.))
+                            .flex_none(),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(gpui::rgb(0xFFE2E8F0))
+                            .whitespace_nowrap()
+                            .child("WoW Butler"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(accents.side_label)
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .min_w_0()
+                            .child(subtitle),
+                    ),
+            )
+            // Theme toggle.
+            .child(
+                div()
+                    .id("theme-toggle")
+                    .flex_none()
+                    .w(px(28.))
+                    .h(px(28.))
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .text_color(accents.side_muted)
+                    .hover(|s| s.bg(accents.side_hover).text_color(accents.side_text))
+                    .text_size(px(15.))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.theme_mode = this.theme_mode.toggled();
+                        cx.notify();
+                    }))
+                    .child(if is_dark { "\u{2600}" } else { "\u{263E}" }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(1.))
+                    .h(px(18.))
+                    .mx(px(12.))
+                    .bg(accents.side_hover),
+            )
+            // Minimize.
+            .child(window_button(
+                "btn-minimize",
+                "\u{2212}",
+                accents,
+                cx.listener(|_, _, window, _| window.minimize_window()),
+            ))
+            .child(div().flex_none().w(px(8.)))
+            // Maximize / restore.
+            .child(window_button(
+                "btn-maximize",
+                "\u{25A1}",
+                accents,
+                cx.listener(|_, _, window, _| window.zoom_window()),
+            ))
+            .child(div().flex_none().w(px(8.)))
+            // Close.
+            .child(window_button(
+                "btn-close",
+                "\u{2715}",
+                accents,
+                cx.listener(|_, _, window, _| window.remove_window()),
+            ))
+    }
+}
+
+/// A circular title-bar window control button (22x22), as in the Flutter app.
+/// Clickable divs must be stateful (`.id(...)`) for `on_click`.
+fn window_button(
+    id: &'static str,
+    glyph: &'static str,
+    accents: &Accents,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let hover_color = if glyph == "\u{2715}" {
+        accents.red
+    } else {
+        accents.side_hover
+    };
+    div()
+        .id(id)
+        .flex_none()
+        .w(px(22.))
+        .h(px(22.))
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(accents.side_hover)
+        .text_color(gpui::rgb(0xFFCBD5E1))
+        .text_size(px(11.))
+        .hover(move |s| s.bg(hover_color))
+        .on_click(on_click)
+        .child(glyph)
+}
+
+impl Render for Root {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let system_dark = window.appearance() == WindowAppearance::Dark;
+        let is_dark = self.is_dark(system_dark);
+        let tokens = Tokens::for_mode(self.theme_mode, system_dark);
+        let accents = Accents::new();
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(tokens.app)
+            .text_color(tokens.fg)
+            .font_family(FONT_SANS)
+            .child(self.render_title_bar(cx, &tokens, &accents, is_dark))
+            .child(
+                div()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(13.))
+                    .text_color(tokens.muted)
+                    .child("Inhalt (Prototyp)"),
+            )
+    }
+}
+
+/// Entry point: build the GPUI application, load bundled fonts and open the
+/// main window.
+pub fn run() {
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(|cx| {
+            gpui_kit::init(cx);
+            load_fonts(cx);
+
+            let bounds = Bounds::centered(None, size(px(1260.), px(800.)), cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(1040.), px(640.))),
+                    // Frameless: we draw our own title bar.
+                    titlebar: None,
+                    // Desktop identity (matches the Flutter/Linux app id).
+                    app_id: Some("de.fgehann.wow_butler".into()),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| cx.new(|cx| Root::new(window, cx)),
+            )
+            .detach_and_log_err(cx);
+        });
+}
+
+/// Register the bundled Noto fonts with the GPUI text system.
+fn load_fonts(cx: &mut App) {
+    let fonts: Vec<Cow<'static, [u8]>> = vec![
+        Cow::Borrowed(assets::FONT_SANS_REGULAR),
+        Cow::Borrowed(assets::FONT_SANS_MEDIUM),
+        Cow::Borrowed(assets::FONT_SANS_SEMIBOLD),
+        Cow::Borrowed(assets::FONT_SANS_BOLD),
+        Cow::Borrowed(assets::FONT_MONO_REGULAR),
+    ];
+    if let Err(err) = cx.text_system().add_fonts(fonts) {
+        eprintln!("failed to load bundled fonts: {err}");
+    }
+}
