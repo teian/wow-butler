@@ -37,8 +37,9 @@ pub fn cmp_iso(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 /// Format a naive date-time the way Flutter's `toIso8601String()` does:
-/// `YYYY-MM-DDTHH:MM:SS` plus `.mmm` (milliseconds) or `.mmmuuu` (when
-/// microseconds are non-zero), and a trailing `Z` when `utc` is set.
+/// `YYYY-MM-DDTHH:MM:SS` plus at least `.mmm` (milliseconds), six digits when
+/// sub-millisecond microseconds are non-zero, and a trailing `Z` when `utc` is
+/// set. Even whole seconds include `.000` in Dart.
 pub fn format_flutter(dt: NaiveDateTime, utc: bool) -> String {
     let base = dt.format("%Y-%m-%dT%H:%M:%S").to_string();
     let micros = dt.and_utc().timestamp_subsec_micros();
@@ -46,10 +47,8 @@ pub fn format_flutter(dt: NaiveDateTime, utc: bool) -> String {
     let sub_millis = micros % 1000;
     let frac = if sub_millis != 0 {
         format!(".{:03}{:03}", millis, sub_millis)
-    } else if millis != 0 {
-        format!(".{:03}", millis)
     } else {
-        String::new()
+        format!(".{millis:03}")
     };
     let z = if utc { "Z" } else { "" };
     format!("{base}{frac}{z}")
@@ -88,6 +87,12 @@ mod tests {
         let utc = parse_naive("2026-12-11T16:31:13.800Z").unwrap();
         assert_eq!(format_flutter(utc, true), "2026-12-11T16:31:13.800Z");
         let whole = parse_naive("2026-12-17T10:08:48").unwrap();
-        assert_eq!(format_flutter(whole, false), "2026-12-17T10:08:48");
+        assert_eq!(format_flutter(whole, false), "2026-12-17T10:08:48.000");
+        assert_eq!(format_flutter(whole, true), "2026-12-17T10:08:48.000Z");
+        let one_micro = parse_naive("2026-12-17T10:08:48.000001").unwrap();
+        assert_eq!(
+            format_flutter(one_micro, false),
+            "2026-12-17T10:08:48.000001"
+        );
     }
 }

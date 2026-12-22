@@ -32,7 +32,7 @@
 
 ## 4. Addon sources
 
-- [ ] 4.1 Implement the shared HTTP client (30s timeout, UTF-8 JSON parsing, German timeout/connection/HTTP/JSON errors, streaming downloads with Content-Length progress, User-Agent default, header/auth handling, rustls native roots) with mock-server tests.
+- [x] 4.1 Implement the shared HTTP client (30s timeout, UTF-8 JSON parsing, German timeout/connection/HTTP/JSON errors, streaming downloads with Content-Length progress, User-Agent default, header/auth handling, rustls native roots) with mock-server tests.
 - [ ] 4.2 Implement the `AddonSource` abstraction and `SourceRegistry` (six sources, default/loaded priority, disabled sources, availability reasons, active list ordering) with tests.
 - [ ] 4.3 Port CurseForge source: API key/author-token validation, flavor `gameVersionTypeId`, featured/search/browse with category, getById/getMany, fingerprint match (module folders, preferred compatible file), TOC ID match, name/author/slug fallback, release mapping/distribution flags, fresh download URL resolution, browser + WowUp-CF user agents (exact format/two spaces/version constants), download request fallback order; port the CurseForge source/download tests with a mock API/CDN.
 - [ ] 4.4 Port Wago source: availability (key length), Bearer headers, flavor mapping, popular/search, `_recents`, `_match` (MD5 + X-Wago-ID), details, download requests; add mock tests.
