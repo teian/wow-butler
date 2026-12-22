@@ -37,13 +37,8 @@ impl ThemeMode {
 
 /// Slate design tokens for one brightness (`WTokens` in Flutter).
 ///
-/// The full token set is ported up front; fields are read incrementally as
-/// the UI is built out (milestone 7), so unused-field warnings are expected
-/// until then.
-#[expect(
-    dead_code,
-    reason = "complete token port; fields used incrementally as the UI is built"
-)]
+/// The complete token set is ported up front and mapped by `design.rs`; pages
+/// should consume these values rather than introducing parallel colors.
 #[derive(Clone, Copy, Debug)]
 pub struct Tokens {
     pub app: Rgba,
@@ -58,6 +53,7 @@ pub struct Tokens {
     pub chip: Rgba,
     pub sel: Rgba,
     pub sel_fg: Rgba,
+    pub shadow: Rgba,
     pub side: Rgba,
     pub line: Rgba,
     pub track: Rgba,
@@ -78,6 +74,7 @@ impl Tokens {
             chip: fl(0xFFF1F5F9),
             sel: fl(0xFFEFF6FF),
             sel_fg: fl(0xFF1D4ED8),
+            shadow: fl(0x1A0F172A),
             side: fl(0xFF0F172A),
             line: fl(0xFF1E293B),
             track: fl(0xFFE2E8F0),
@@ -98,6 +95,7 @@ impl Tokens {
             chip: fl(0xFF334155),
             sel: fl(0x332563EB),
             sel_fg: fl(0xFF93C5FD),
+            shadow: fl(0x80020617),
             side: fl(0xFF020617),
             line: fl(0xFF1E293B),
             track: fl(0xFF334155),
@@ -116,35 +114,41 @@ impl Tokens {
 
 /// Fixed accent colors shared by both themes (`WColors` in Flutter). The
 /// sidebar/title bar stays dark in both themes.
-#[expect(
-    dead_code,
-    reason = "complete accent port; fields used incrementally as the UI is built"
-)]
 #[derive(Clone, Copy, Debug)]
 pub struct Accents {
     pub orange: Rgba,
+    pub orange_hover: Rgba,
     pub blue: Rgba,
+    pub blue_hover: Rgba,
+    pub blue_light: Rgba,
     pub green: Rgba,
     pub red: Rgba,
     pub amber: Rgba,
+    pub disabled: Rgba,
     pub side_hover: Rgba,
     pub side_text: Rgba,
     pub side_muted: Rgba,
     pub side_label: Rgba,
+    pub side_dot_border: Rgba,
 }
 
 impl Accents {
     pub fn new() -> Self {
         Self {
             orange: fl(0xFFEA580C),
+            orange_hover: fl(0xFFC2410C),
             blue: fl(0xFF2563EB),
+            blue_hover: fl(0xFF1D4ED8),
+            blue_light: fl(0xFF3B82F6),
             green: fl(0xFF16A34A),
             red: fl(0xFFDC2626),
             amber: fl(0xFFD97706),
+            disabled: fl(0xFF94A3B8),
             side_hover: fl(0xFF1E293B),
             side_text: fl(0xFFF8FAFC),
             side_muted: fl(0xFF94A3B8),
             side_label: fl(0xFF64748B),
+            side_dot_border: fl(0xFF475569),
         }
     }
 }
@@ -157,10 +161,6 @@ impl Default for Accents {
 
 /// Bundled font family names (`WFonts` in Flutter).
 pub const FONT_SANS: &str = "Noto Sans";
-#[expect(
-    dead_code,
-    reason = "mono font used by detail/status views in milestone 7"
-)]
 pub const FONT_MONO: &str = "Noto Sans Mono";
 
 #[cfg(test)]
@@ -188,6 +188,7 @@ mod tests {
         assert_eq!(hex(t.fg), 0xFF0F172A);
         assert_eq!(hex(t.side), 0xFF0F172A);
         assert_eq!(hex(t.line), 0xFF1E293B);
+        assert_eq!(hex(t.shadow), 0x1A0F172A);
     }
 
     #[test]
@@ -199,6 +200,19 @@ mod tests {
         assert_eq!(hex(t.side), 0xFF020617);
         // Translucent selection keeps its alpha byte.
         assert_eq!(hex(t.sel), 0x332563EB);
+        assert_eq!(hex(t.shadow), 0x80020617);
+    }
+
+    #[test]
+    fn fixed_accents_match_flutter() {
+        let a = Accents::new();
+        assert_eq!(hex(a.orange), 0xFFEA580C);
+        assert_eq!(hex(a.orange_hover), 0xFFC2410C);
+        assert_eq!(hex(a.blue), 0xFF2563EB);
+        assert_eq!(hex(a.blue_hover), 0xFF1D4ED8);
+        assert_eq!(hex(a.blue_light), 0xFF3B82F6);
+        assert_eq!(hex(a.disabled), 0xFF94A3B8);
+        assert_eq!(hex(a.side_dot_border), 0xFF475569);
     }
 
     #[test]

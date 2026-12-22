@@ -1,10 +1,8 @@
-//! Root GPUI view and window setup for the milestone 0 window prototype.
+//! Root GPUI view and window setup.
 //!
-//! Implements task 1.3: a frameless 1260x800 (min 1040x640) centered window
-//! with a custom 40px title bar (drag region, theme toggle, minimize /
-//! maximize / close), light/dark token theming and the bundled Noto fonts.
+//! Opens a frameless 1260x800 (min 1040x640) centered window with a custom
+//! 40px title bar and applies the shared slate design system.
 
-use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -12,6 +10,7 @@ use std::time::Duration;
 use gpui_kit::*;
 
 use crate::activity::ActivityLog;
+use crate::design::{ButtonKind, Icon, IconName, apply_theme, assets, button, progress};
 use crate::runtime::{AppServices, AppState, AppView, InitError};
 use crate::theme::{Accents, FONT_SANS, ThemeMode, Tokens};
 use wow_butler_core::models::{AppSettings, AppThemeMode};
@@ -29,22 +28,6 @@ fn runtime() -> &'static tokio::runtime::Runtime {
             .build()
             .expect("build tokio runtime")
     })
-}
-
-/// Embedded bundled assets (repo-root `assets/`). Proper asset-source
-/// embedding arrives with the design-system milestone; `include_bytes!` keeps
-/// the prototype self-contained.
-mod assets {
-    pub const FONT_SANS_REGULAR: &[u8] =
-        include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf");
-    pub const FONT_SANS_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Medium.ttf");
-    pub const FONT_SANS_SEMIBOLD: &[u8] =
-        include_bytes!("../../../assets/fonts/NotoSans-SemiBold.ttf");
-    pub const FONT_SANS_BOLD: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Bold.ttf");
-    pub const FONT_MONO_REGULAR: &[u8] =
-        include_bytes!("../../../assets/fonts/NotoSansMono-Regular.ttf");
-    pub const ICON_DARK: &[u8] = include_bytes!("../../../assets/icon/wow-butler-64.png");
-    pub const ICON_LIGHT: &[u8] = include_bytes!("../../../assets/icon/wow-butler-light-64.png");
 }
 
 /// Root view: owns the theme mode and the title-bar subtitle.
@@ -65,8 +48,8 @@ pub struct Root {
 
 impl Root {
     pub fn new(
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
         services: Option<AppServices>,
         activity: ActivityLog,
         initial_error: Option<String>,
@@ -75,14 +58,7 @@ impl Root {
             .as_ref()
             .map(|services| services.state())
             .unwrap_or_else(|| AppState::with_start_view(AppSettings::default(), None));
-        // Settings provide the default; the existing development hook still
-        // overrides it for screenshot/parity runs.
-        let theme_mode = match std::env::var("WOW_BUTLER_THEME").as_deref() {
-            Ok("light") => ThemeMode::Light,
-            Ok("dark") => ThemeMode::Dark,
-            Ok("system") => ThemeMode::System,
-            _ => map_theme(state.theme_mode),
-        };
+        let theme_mode = configured_theme_mode(&state);
         let initializing = services.is_none() && initial_error.is_none();
         let subtitle = if initializing {
             "Initialisierung…".into()
@@ -91,24 +67,21 @@ impl Root {
         } else {
             subtitle_for(&state)
         };
-        Self {
+        let root = Self {
             services,
             state,
             activity,
             initial_error,
             theme_mode,
             subtitle,
-            icon_dark: Arc::new(Image::from_bytes(
-                ImageFormat::Png,
-                assets::ICON_DARK.to_vec(),
-            )),
-            icon_light: Arc::new(Image::from_bytes(
-                ImageFormat::Png,
-                assets::ICON_LIGHT.to_vec(),
-            )),
+            icon_dark: assets::logo(true),
+            icon_light: assets::logo(false),
             progress: 0.0,
             picked_folder: None,
-        }
+        };
+        let system_dark = is_system_dark(window);
+        apply_theme(cx, root.theme_mode, system_dark);
+        root
     }
 
     fn selected_installation_label(&self) -> Option<String> {
@@ -127,12 +100,13 @@ impl Root {
         &mut self,
         result: Option<Result<AppServices, InitError>>,
         activity: ActivityLog,
+        system_dark: bool,
         cx: &mut Context<Self>,
     ) {
         match result {
             Some(Ok(services)) => {
                 self.state = services.state();
-                self.theme_mode = map_theme(self.state.theme_mode);
+                self.theme_mode = configured_theme_mode(&self.state);
                 self.subtitle = subtitle_for(&self.state);
                 self.services = Some(services);
                 self.initial_error = None;
@@ -150,7 +124,38 @@ impl Root {
                 self.subtitle = "Initialisierung fehlgeschlagen".into();
             }
         }
+        apply_theme(cx, self.theme_mode, system_dark);
         cx.notify();
+    }
+
+    fn persist_theme_mode(&self, cx: &mut Context<Self>) {
+        let Some(services) = self.services.clone() else {
+            return;
+        };
+        let mode = match self.theme_mode {
+            ThemeMode::System => AppThemeMode::System,
+            ThemeMode::Light => AppThemeMode::Light,
+            ThemeMode::Dark => AppThemeMode::Dark,
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Option<String>>();
+        runtime().spawn(async move {
+            let error = services
+                .update_settings(|settings| settings.theme_mode = mode)
+                .await
+                .err()
+                .map(|error| error.to_string());
+            let _ = tx.send(error);
+        });
+        cx.spawn(async move |weak, cx| {
+            if let Some(Some(error)) = rx.recv().await {
+                let _ = weak.update(cx, |root, cx| {
+                    root.activity
+                        .error(format!("Design konnte nicht gespeichert werden: {error}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn is_dark(&self, system_dark: bool) -> bool {
@@ -229,6 +234,7 @@ impl Root {
                 div()
                     .id("theme-toggle")
                     .flex_none()
+                    .flex()
                     .w(px(28.))
                     .h(px(28.))
                     .items_center()
@@ -237,11 +243,21 @@ impl Root {
                     .text_color(accents.side_muted)
                     .hover(|s| s.bg(accents.side_hover).text_color(accents.side_text))
                     .text_size(px(15.))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.theme_mode = this.theme_mode.toggled();
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let system_dark = is_system_dark(window);
+                        this.theme_mode = toggled_theme_mode(this.theme_mode, system_dark);
+                        apply_theme(cx, this.theme_mode, system_dark);
+                        this.persist_theme_mode(cx);
                         cx.notify();
                     }))
-                    .child(if is_dark { "\u{2600}" } else { "\u{263E}" }),
+                    .child(
+                        Icon::new(if is_dark {
+                            IconName::Sun
+                        } else {
+                            IconName::Moon
+                        })
+                        .size_4(),
+                    ),
             )
             .child(
                 div()
@@ -274,6 +290,41 @@ impl Root {
                 accents,
                 cx.listener(|_, _, window, _| window.remove_window()),
             ))
+    }
+}
+
+fn toggled_theme_mode(mode: ThemeMode, system_dark: bool) -> ThemeMode {
+    match mode {
+        ThemeMode::System => {
+            if system_dark {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            }
+        }
+        ThemeMode::Light | ThemeMode::Dark => mode.toggled(),
+    }
+}
+
+fn appearance_is_dark(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
+fn is_system_dark(window: &Window) -> bool {
+    appearance_is_dark(window.appearance())
+}
+
+fn configured_theme_mode(state: &AppState) -> ThemeMode {
+    // Settings provide the default; the development hook overrides it for
+    // screenshot and parity runs both before and after async initialization.
+    match std::env::var("WOW_BUTLER_THEME").as_deref() {
+        Ok("light") => ThemeMode::Light,
+        Ok("dark") => ThemeMode::Dark,
+        Ok("system") => ThemeMode::System,
+        _ => map_theme(state.theme_mode),
     }
 }
 
@@ -323,6 +374,7 @@ fn window_button(
     div()
         .id(id)
         .flex_none()
+        .flex()
         .w(px(22.))
         .h(px(22.))
         .items_center()
@@ -338,7 +390,7 @@ fn window_button(
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let system_dark = window.appearance() == WindowAppearance::Dark;
+        let system_dark = is_system_dark(window);
         let is_dark = self.is_dark(system_dark);
         let tokens = Tokens::for_mode(self.theme_mode, system_dark);
         let accents = Accents::new();
@@ -384,38 +436,35 @@ impl Render for Root {
                     .child(ui::background_task_progress(
                         f64::from(self.progress) * 100.0,
                     ))
+                    .child(progress("demo-progress", Some(self.progress), cx))
                     // Task 1.5 spike: native folder dialog via XDG portal.
                     .child(
-                        div()
-                            .id("pick-folder")
-                            .mt(px(8.))
-                            .px(px(12.))
-                            .py(px(6.))
-                            .rounded(px(6.))
-                            .bg(tokens.surface)
-                            .border_1()
-                            .border_color(tokens.border)
-                            .text_color(tokens.fg)
-                            .hover(|s| s.bg(tokens.alt))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                let (tx, mut rx) =
-                                    tokio::sync::mpsc::unbounded_channel::<Option<String>>();
-                                runtime().spawn(async move {
-                                    let picked = crate::platform::pick_folder().await;
-                                    let _ = tx.send(picked.map(|p| p.display().to_string()));
-                                });
-                                // Context::spawn hands us this view's WeakEntity.
-                                cx.spawn(async move |weak, cx| {
-                                    if let Some(result) = rx.recv().await {
-                                        let _ = weak.update(cx, |entity, cx| {
-                                            entity.picked_folder = result;
-                                            cx.notify();
-                                        });
-                                    }
-                                })
-                                .detach();
-                            }))
-                            .child(ui::PICK_FOLDER),
+                        button(
+                            "pick-folder",
+                            ui::PICK_FOLDER,
+                            ButtonKind::Outline,
+                            false,
+                            cx,
+                        )
+                        .mt(px(8.))
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            let (tx, mut rx) =
+                                tokio::sync::mpsc::unbounded_channel::<Option<String>>();
+                            runtime().spawn(async move {
+                                let picked = crate::platform::pick_folder().await;
+                                let _ = tx.send(picked.map(|p| p.display().to_string()));
+                            });
+                            // Context::spawn hands us this view's WeakEntity.
+                            cx.spawn(async move |weak, cx| {
+                                if let Some(result) = rx.recv().await {
+                                    let _ = weak.update(cx, |entity, cx| {
+                                        entity.picked_folder = result;
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                            .detach();
+                        })),
                     )
                     .child(
                         self.picked_folder
@@ -432,10 +481,12 @@ impl Render for Root {
 pub fn run() {
     let activity = ActivityLog::default();
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        // Embed the complete Lucide/GPUI Kit catalog: the UI never fetches
+        // icons from the network. Application PNG logos are embedded separately.
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            load_fonts(cx);
+            assets::load_fonts(cx);
 
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             runtime().spawn(async move {
@@ -465,8 +516,9 @@ pub fn run() {
                     return;
                 };
                 let weak = entity.downgrade();
-                let _ = weak.update(cx, |root, cx| {
-                    root.complete_initialization(result, activity, cx);
+                let _ = weak.update_in(cx, |root, window, cx| {
+                    let system_dark = is_system_dark(window);
+                    root.complete_initialization(result, activity, system_dark, cx);
                 });
 
                 // Preserve the milestone-0 foreground/background bridge while
@@ -491,16 +543,32 @@ pub fn run() {
         });
 }
 
-/// Register the bundled Noto fonts with the GPUI text system.
-fn load_fonts(cx: &mut App) {
-    let fonts: Vec<Cow<'static, [u8]>> = vec![
-        Cow::Borrowed(assets::FONT_SANS_REGULAR),
-        Cow::Borrowed(assets::FONT_SANS_MEDIUM),
-        Cow::Borrowed(assets::FONT_SANS_SEMIBOLD),
-        Cow::Borrowed(assets::FONT_SANS_BOLD),
-        Cow::Borrowed(assets::FONT_MONO_REGULAR),
-    ];
-    if let Err(err) = cx.text_system().add_fonts(fonts) {
-        eprintln!("failed to load bundled fonts: {err}");
+#[cfg(test)]
+mod tests {
+    // Explicit imports avoid gpui-kit's exported `test` attribute macro.
+    use super::{appearance_is_dark, toggled_theme_mode};
+    use crate::theme::ThemeMode;
+    use gpui_kit::WindowAppearance;
+
+    #[test]
+    fn system_appearance_includes_vibrant_variants() {
+        assert!(!appearance_is_dark(WindowAppearance::Light));
+        assert!(!appearance_is_dark(WindowAppearance::VibrantLight));
+        assert!(appearance_is_dark(WindowAppearance::Dark));
+        assert!(appearance_is_dark(WindowAppearance::VibrantDark));
+    }
+
+    #[test]
+    fn theme_toggle_uses_the_resolved_system_brightness() {
+        assert_eq!(
+            toggled_theme_mode(ThemeMode::System, false),
+            ThemeMode::Dark
+        );
+        assert_eq!(
+            toggled_theme_mode(ThemeMode::System, true),
+            ThemeMode::Light
+        );
+        assert_eq!(toggled_theme_mode(ThemeMode::Light, true), ThemeMode::Dark);
+        assert_eq!(toggled_theme_mode(ThemeMode::Dark, false), ThemeMode::Light);
     }
 }
