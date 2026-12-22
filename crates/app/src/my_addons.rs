@@ -253,6 +253,22 @@ pub fn source_badge(addon: &InstalledAddon, tokens: &Tokens, accents: &Accents) 
     }
 }
 
+/// Source colors for a remote result, shared by Discover and remote detail.
+pub fn remote_source_badge(
+    source: AddonSourceId,
+    tokens: &Tokens,
+    accents: &Accents,
+) -> SourceBadge {
+    source_badge(
+        &InstalledAddon {
+            source: Some(source),
+            ..Default::default()
+        },
+        tokens,
+        accents,
+    )
+}
+
 pub fn game_version_of(addon: &InstalledAddon, installation: &WowInstallation) -> String {
     let interface = addon
         .interfaces

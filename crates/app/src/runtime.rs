@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use wow_butler_core::models::{AppSettings, AppThemeMode, WowInstallation};
+use wow_butler_core::models::{AppSettings, AppThemeMode, RemoteAddon, WowInstallation};
 use wow_butler_services::{
     AddonService, AddonsController, BackupController, InstallationDetector, InstallationError,
     InstallationManager, LogSink, Scheduler, Storage, StorageError,
@@ -53,6 +53,8 @@ pub struct AppState {
     pub selected_installation_id: Option<String>,
     pub view: AppView,
     pub detail_id: Option<String>,
+    /// Addon shown in `BrowseDetail`, matching Flutter's NavState.remote.
+    pub remote: Option<RemoteAddon>,
     pub theme_mode: AppThemeMode,
 }
 
@@ -79,6 +81,7 @@ impl AppState {
             selected_installation_id,
             view,
             detail_id: None,
+            remote: None,
             theme_mode,
         }
     }
@@ -88,12 +91,21 @@ impl AppState {
     pub fn go(&mut self, view: AppView) {
         self.view = view;
         self.detail_id = None;
+        self.remote = None;
     }
 
     /// Open a local addon detail page and remember its addon id for the subtitle.
     pub fn open_addon(&mut self, addon_id: String) {
         self.view = AppView::Detail;
         self.detail_id = Some(addon_id);
+        self.remote = None;
+    }
+
+    /// Open a Discover result. Task 7.8 renders this payload in BrowseDetail.
+    pub fn open_remote(&mut self, addon: RemoteAddon) {
+        self.view = AppView::BrowseDetail;
+        self.detail_id = None;
+        self.remote = Some(addon);
     }
 
     /// Select an installation and leave local addon detail on installation
@@ -349,6 +361,27 @@ mod tests {
         state.go(AppView::Backups);
         assert_eq!(state.view, AppView::Backups);
         assert_eq!(state.detail_id, None);
+    }
+
+    #[test]
+    fn remote_navigation_carries_and_clears_the_remote_payload() {
+        let mut state = AppState::with_start_view(AppSettings::default(), Some("browse"));
+        state.open_remote(RemoteAddon {
+            name: "Remote".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(state.view, AppView::BrowseDetail);
+        assert_eq!(
+            state.remote.as_ref().map(|addon| addon.name.as_str()),
+            Some("Remote")
+        );
+        assert_eq!(state.detail_id, None);
+        state.go(AppView::Browse);
+        assert!(state.remote.is_none());
+        state.open_remote(RemoteAddon::default());
+        state.open_addon("local".to_string());
+        assert!(state.remote.is_none());
+        assert_eq!(state.detail_id.as_deref(), Some("local"));
     }
 
     #[test]

@@ -14,8 +14,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use wow_butler_core::datetime::{cmp_iso, parse_naive};
-use wow_butler_core::format::{format_count, format_date, format_interface};
+use wow_butler_core::datetime::cmp_iso;
+use wow_butler_core::format::{format_count, format_interface};
 use wow_butler_core::models::{
     AddonAlternative, AddonDetails, AddonRelease, AddonSourceId, AppSettings, GameFlavor,
     InstalledAddon, ReleaseChannel, RemoteAddon, WowInstallation,
@@ -35,7 +35,10 @@ use crate::design::{
     confirmation_dialog, current as current_design, progress, progress_with_style, search_input,
     segmented, small_button, status_pill as render_status_pill, toggle, with_tooltip,
 };
-use crate::my_addons::{Thumbnail, game_version_of, source_badge, status_pill};
+use crate::my_addons::{
+    Thumbnail, game_version_of, remote_source_badge, source_badge, status_pill,
+};
+use crate::remote::{format_remote_date as format_release_date, generation_is_current};
 use crate::runtime::AppServices;
 use crate::theme::{Accents, FONT_MONO, Tokens, fl};
 
@@ -252,20 +255,6 @@ pub fn dedupe_search_results(per_source: Vec<Vec<RemoteAddon>>) -> Vec<RemoteAdd
     results
 }
 
-fn release_date_in_timezone<Tz: chrono::TimeZone>(
-    date: &str,
-    timezone: &Tz,
-) -> Option<chrono::NaiveDateTime> {
-    chrono::DateTime::parse_from_rfc3339(date)
-        .ok()
-        .map(|date| date.with_timezone(timezone).naive_local())
-        .or_else(|| parse_naive(date))
-}
-
-pub fn format_release_date(date: Option<&str>) -> String {
-    format_date(date.and_then(|date| release_date_in_timezone(date, &chrono::Local)))
-}
-
 #[derive(Default)]
 struct RemoteState {
     loading: bool,
@@ -292,10 +281,6 @@ enum RemoteEvent {
         generation: u64,
         entries: Vec<ChangelogEntry>,
     },
-}
-
-pub fn generation_is_current(candidate: u64, current: u64) -> bool {
-    candidate == current
 }
 
 impl RemoteEvent {
@@ -2256,11 +2241,7 @@ fn source_badge_for_id(
     accents: &Accents,
     _cx: &App,
 ) -> AnyElement {
-    let addon = InstalledAddon {
-        source: Some(source),
-        ..Default::default()
-    };
-    let badge = source_badge(&addon, tokens, accents);
+    let badge = remote_source_badge(source, tokens, accents);
     badge_with_colors(badge.label, badge.foreground, badge.background)
 }
 
@@ -2304,10 +2285,10 @@ fn source_row(
 mod tests {
     use super::{
         changelog_entry, changelog_releases, clean_changelog, clean_changelog_line,
-        dedupe_search_results, dependency_names, format_release_date, generation_is_current,
-        release_date_in_timezone, release_game_version, short_version, sorted_alternatives,
-        sorted_releases,
+        dedupe_search_results, dependency_names, release_game_version, short_version,
+        sorted_alternatives, sorted_releases,
     };
+    use crate::remote::generation_is_current;
     use wow_butler_core::models::{
         AddonAlternative, AddonRelease, AddonSourceId, GameFlavor, InstalledAddon, ReleaseChannel,
         RemoteAddon, WowClientType, WowInstallation,
@@ -2537,24 +2518,5 @@ mod tests {
     fn stale_generations_are_rejected() {
         assert!(generation_is_current(7, 7));
         assert!(!generation_is_current(6, 7));
-    }
-
-    #[test]
-    fn release_dates_use_german_format_and_dash_fallback() {
-        assert_eq!(
-            format_release_date(Some("2026-12-17T22:33:37.000")),
-            "17.12.2026"
-        );
-        assert_eq!(format_release_date(None), "–");
-        assert_eq!(format_release_date(Some("invalid")), "–");
-    }
-
-    #[test]
-    fn zoned_release_dates_convert_to_the_local_calendar_day() {
-        let offset = chrono::FixedOffset::east_opt(2 * 60 * 60).unwrap();
-        let date = release_date_in_timezone("2026-12-17T23:30:00Z", &offset);
-        assert_eq!(wow_butler_core::format::format_date(date), "18.12.2026");
-        let naive = release_date_in_timezone("2026-12-17T23:30:00.000", &offset);
-        assert_eq!(wow_butler_core::format::format_date(naive), "17.12.2026");
     }
 }

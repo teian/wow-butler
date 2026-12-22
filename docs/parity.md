@@ -94,7 +94,7 @@ verification required before it counts as at parity.
 - [ ] Uninstall/preferences/batch — auto+manual: task 5.11, 7.5
 
 ### addon-discovery
-- [ ] Multi-source parallel search + interleave + debounce — auto: task 5/7.7
+- [~] Multi-source parallel search + interleave + debounce — auto: task 7.7 pure/mock-source tests; manual parity: task 7.17
 - [ ] Categories — auto: task 2.8 (port `addon_category_test`)
 - [ ] Discover + remote/installed detail pages — manual: tasks 7.6/7.7/7.8
 
@@ -117,6 +117,7 @@ verification required before it counts as at parity.
 - [~] Activity log + toasts + Protokoll dialog — auto: task 7.4 model tests and isolated error-toast/dialog smoke; manual parity: task 7.17
 - [~] My Addons page — auto: task 7.5 model tests and isolated page render; manual interaction and parity: task 7.17
 - [~] Addon detail page — auto: task 7.6 model/media tests; manual interaction and parity: task 7.17
+- [~] Discover page — auto: task 7.7 pure/mock-source tests and isolated loading/empty/result renders; manual interaction and parity: task 7.17
 - [ ] System tray + close-to-tray — manual: tasks 1.4, 7.13
 - [ ] Background scheduler — auto: task 6.7 (time-injected)
 - [ ] Native dialogs + external links — manual: tasks 1.5, 7.14
@@ -162,6 +163,27 @@ Task 7.6 notes:
 - The detail Website action is a trigger only and currently opens the webpage.
   The complete watched-folder website-install dialog remains task 7.9; this is
   intermediate behavior, not yet Flutter parity.
+
+Task 7.7 notes:
+- Discover is created on first use and then retained. Installation/flavor and
+  source-configuration changes reset and reload the empty query; other renders
+  only refresh context. Searches use a 350 ms debounce and generation guards.
+- Active sources are browsed in parallel. Ranked lists are round-robin
+  interleaved with source-qualified key dedupe, and per-source failures remain
+  visible without discarding successful results. Mock-source tests cover the
+  real fan-out/merge/error path.
+- Search + refresh occupy the first control row and source segments the second.
+  This responsive layout avoids gpui-kit's segmented control pushing refresh
+  onto an otherwise empty row at narrower widths; it is a small visual
+  divergence from Flutter's single row to revisit in task 7.17.
+- Card actions use the controller's per-key progress and installed records.
+  Following the website-install spec, an empty release download URL is also
+  treated as website-only; Flutter's card relies on the controller error for
+  that case. This spec-led difference is intentional.
+- Result cards store the selected `RemoteAddon` in `AppState.remote` and navigate
+  to `BrowseDetail`. The actual remote detail page remains task 7.8.
+- Website-only cards currently open the source's website download URL directly.
+  The watched-folder website-install dialog remains task 7.9.
 
 ### build-packaging
 - [x] Cargo build + pinned toolchain + `Cargo.lock` — auto: task 1.1

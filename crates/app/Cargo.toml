@@ -42,4 +42,5 @@ url = "2"
 futures = "0.3"
 
 [dev-dependencies]
+async-trait = "0.1"
 tempfile = "3"

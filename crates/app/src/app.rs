@@ -21,6 +21,7 @@ use crate::design::{
     Icon, IconName, apply_theme, assets, current as current_design, icon_button,
     progress_with_style, with_tooltip,
 };
+use crate::discover::{DiscoverContext, DiscoverEvent, DiscoverPage, DiscoverWebsite};
 use crate::my_addons::{MyAddonsEvent, MyAddonsPage};
 use crate::runtime::{AppServices, AppState, AppView, InitError};
 use crate::shell::{
@@ -29,7 +30,7 @@ use crate::shell::{
 };
 use crate::theme::{Accents, FONT_MONO, FONT_SANS, ThemeMode, Tokens, fl};
 use wow_butler_core::format::format_date_time;
-use wow_butler_core::models::{AppSettings, AppThemeMode, WowInstallation};
+use wow_butler_core::models::{AppSettings, AppThemeMode, RemoteAddon, WowInstallation};
 use wow_butler_core::strings::{WEBSITE_ONLY_MESSAGE, ui};
 use wow_butler_services::{AddonsController, AddonsState, QueueItem, QueueStage};
 
@@ -62,6 +63,8 @@ pub struct Root {
     my_addons_page: Option<Entity<MyAddonsPage>>,
     page_installation: Option<WowInstallation>,
     _my_addons_subscription: Option<Subscription>,
+    discover_page: Option<Entity<DiscoverPage>>,
+    _discover_subscription: Option<Subscription>,
     detail_page: Option<Entity<AddonDetailPage>>,
     detail_installation_id: Option<String>,
     detail_addon_id: Option<String>,
@@ -97,6 +100,8 @@ impl Root {
             my_addons_page: None,
             page_installation: None,
             _my_addons_subscription: None,
+            discover_page: None,
+            _discover_subscription: None,
             detail_page: None,
             detail_installation_id: None,
             detail_addon_id: None,
@@ -322,6 +327,44 @@ impl Root {
         self._my_addons_subscription = Some(subscription);
     }
 
+    /// Discover is created on first use, then retained like Flutter's provider.
+    /// The page itself compares installation/source configuration on every render.
+    fn sync_discover_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.discover_page.is_none() && self.state.view != AppView::Browse {
+            return;
+        }
+        let (Some(installation), Some(controller), Some(services)) = (
+            self.selected_installation(),
+            self.selected_controller().cloned(),
+            self.services.clone(),
+        ) else {
+            return;
+        };
+        let context = DiscoverContext {
+            installation,
+            controller,
+            settings: self.state.settings.clone(),
+            api: services.api().clone(),
+            cache_dir: crate::paths::cache_dir(),
+            registry: services.sources(),
+        };
+        if let Some(page) = self.discover_page.clone() {
+            page.update(cx, |page, cx| {
+                page.set_context(window, context, cx);
+            });
+            return;
+        }
+
+        let page = cx.new(|cx| DiscoverPage::new(window, context, cx));
+        let subscription = cx.subscribe(&page, |root, _, event, cx| match event {
+            DiscoverEvent::OpenRemote(addon) => root.open_remote(addon, cx),
+            DiscoverEvent::OpenWebsite(request) => root.open_discover_website(request, cx),
+        });
+        page.update(cx, |page, cx| page.refresh(cx));
+        self.discover_page = Some(page);
+        self._discover_subscription = Some(subscription);
+    }
+
     /// Keep one lazy detail entity. Leaving Detail clears its identity; a new
     /// addon resets the tab, while a source-key change reloads remote data only.
     fn sync_detail_page(&mut self, cx: &mut Context<Self>) {
@@ -398,6 +441,46 @@ impl Root {
         self.detail_installation_id = Some(installation.id);
         self.detail_addon_id = Some(addon_id);
         self.detail_remote_key = remote_key;
+    }
+
+    fn open_remote(&mut self, addon: &RemoteAddon, cx: &mut Context<Self>) {
+        let addon = addon.clone();
+        if let Some(services) = self.services.clone() {
+            services.update_state(|state| state.open_remote(addon));
+            self.state = services.state();
+        } else {
+            self.state.open_remote(addon);
+        }
+        cx.notify();
+    }
+
+    fn open_discover_website(&self, request: &DiscoverWebsite, cx: &mut Context<Self>) {
+        // Task 7.9 replaces this direct link with the watched-folder
+        // website-install dialog. Keep the card action functional meanwhile.
+        let url = self
+            .services
+            .as_ref()
+            .and_then(|services| {
+                let registry = services.sources();
+                registry.get(request.remote.source).and_then(|source| {
+                    source.website_download_url(&request.remote, &request.release)
+                })
+            })
+            .or_else(|| request.remote.website_url.clone())
+            .filter(|url| !url.trim().is_empty());
+        let Some(url) = url else {
+            if let Some(services) = &self.services {
+                services.record_error(WEBSITE_ONLY_MESSAGE);
+            }
+            cx.notify();
+            return;
+        };
+        if let Err(error) = crate::platform::open_url(&url) {
+            if let Some(services) = &self.services {
+                services.record_error(format!("Website konnte nicht geöffnet werden: {error}"));
+            }
+        }
+        cx.notify();
     }
 
     fn open_addon(&mut self, addon_id: String, cx: &mut Context<Self>) {
@@ -739,6 +822,17 @@ impl Root {
     fn render_content(&self, tokens: &Tokens) -> AnyElement {
         if self.state.view == AppView::Installed {
             if let Some(page) = &self.my_addons_page {
+                return div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .child(page.clone())
+                    .into_any_element();
+            }
+        }
+        if self.state.view == AppView::Browse {
+            if let Some(page) = &self.discover_page {
                 return div()
                     .flex_1()
                     .flex()
@@ -1537,6 +1631,7 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_state();
         self.sync_my_addons_page(window, cx);
+        self.sync_discover_page(window, cx);
         self.sync_detail_page(cx);
         let system_dark = is_system_dark(window);
         let is_dark = self.is_dark(system_dark);
