@@ -116,9 +116,15 @@ fn missing_fields_fall_back_to_flutter_defaults() {
 /// folder. Guards the fingerprint port (task 2.4) against behavioral drift.
 #[test]
 fn fingerprint_matches_dart_oracle() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fp_addon/Details");
+    let dir = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/fp_addon/Details"
+    );
     let fp = wow_butler_core::fingerprint::FolderFingerprint::compute(std::path::Path::new(dir));
-    assert_eq!(fp.curse, 1219734295, "curse fingerprint must match Dart oracle");
+    assert_eq!(
+        fp.curse, 1219734295,
+        "curse fingerprint must match Dart oracle"
+    );
     assert_eq!(
         fp.md5, "f5e078677d6ffd8eb52825bda3d29238",
         "md5 fingerprint must match Dart oracle"

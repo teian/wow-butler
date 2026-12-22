@@ -4,6 +4,7 @@
 //! GPUI and no platform APIs. Everything here is unit- and integration-testable
 //! without a display.
 
+pub mod archive;
 pub mod datetime;
 pub mod fingerprint;
 pub mod models;
