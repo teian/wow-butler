@@ -48,3 +48,11 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Rust/Cargo related
+/target/
+**/*.rs.bk
+
+# Agent/tooling session dirs (not part of the app)
+.vibe/
+.codegraph/

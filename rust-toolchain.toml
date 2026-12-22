@@ -1,0 +1,6 @@
+[toolchain]
+# Pinned Rust toolchain for reproducible builds (also listed in mise.toml).
+# Edition 2024 / resolver 3 require Rust >= 1.85; GPUI may raise this.
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

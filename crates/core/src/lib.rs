@@ -1,0 +1,5 @@
+//! Pure domain models, game formats, fingerprints and helpers for WoW Butler.
+//!
+//! This crate is intentionally headless: no network, no async runtime, no
+//! GPUI and no platform APIs. Everything here is unit- and integration-testable
+//! without a display.

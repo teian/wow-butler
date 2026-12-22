@@ -1,0 +1,20 @@
+[package]
+name = "wow-butler-app"
+description = "WoW Butler desktop application (GPUI/gpui-kit UI) and wow_butler binary."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "wow_butler"
+path = "src/main.rs"
+
+[dependencies]
+wow-butler-core = { path = "../core" }
+wow-butler-sources = { path = "../sources" }
+wow-butler-services = { path = "../services" }

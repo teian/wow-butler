@@ -1,0 +1,14 @@
+[package]
+name = "wow-butler-sources"
+description = "Addon provider clients (CurseForge, Wago, WowUp Hub, TukUI, WoWInterface, GitHub) for WoW Butler."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+wow-butler-core = { path = "../core" }

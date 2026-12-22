@@ -1,0 +1,16 @@
+[package]
+name = "wow-butler-core"
+description = "Pure domain models, game formats, fingerprints and helpers for WoW Butler."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

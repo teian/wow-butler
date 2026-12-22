@@ -1,0 +1,27 @@
+[workspace]
+members = ["crates/core", "crates/sources", "crates/services", "crates/app"]
+resolver = "3"
+
+[workspace.package]
+version = "1.4.1"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-only"
+repository = "https://github.com/teian/wow-butler"
+
+[workspace.dependencies]
+# Shared dependency versions are pinned here and inherited by member crates
+# via `workspace = true`. Add entries as the crates start using them.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# CI and `just check` deny all warnings (`-D warnings`); keep the default
+# warn-level lint set here and tighten deliberately as the port progresses.
+
+[profile.release]
+lto = "thin"
