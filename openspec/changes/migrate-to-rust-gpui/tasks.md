@@ -12,10 +12,10 @@
 
 ## 2. Core models, formats and utilities
 
-- [ ] 2.1 Port the serde models (`AppSettings`, `WowInstallation`, `InstalledAddon`, `RemoteAddon`, `AddonRelease`, `AddonAlternative`, `AddonFolder`, backup settings, enums) with exact Flutter JSON field/enum names, defaults for missing fields, new-source priority append, and round-trip tests.
-- [ ] 2.2 Port `GameFlavor`, `WowClientType`, `ReleaseChannel` (accepts rules), installation paths/slug/legacy slug helpers, and version parsing/formatting.
+- [x] 2.1 Port the serde models (`AppSettings`, `WowInstallation`, `InstalledAddon`, `RemoteAddon`, `AddonRelease`, `AddonAlternative`, `AddonFolder`, backup settings, enums) with exact Flutter JSON field/enum names, defaults for missing fields, new-source priority append, and round-trip tests.
+- [x] 2.2 Port `GameFlavor`, `WowClientType`, `ReleaseChannel` (accepts rules), installation paths/slug/legacy slug helpers, and version parsing/formatting.
 - [x] 2.3 Port TOC parsing and `TocSelector` (flavor-specific TOCs, plain fallback, Forever Camelot/Forever preference, metadata/deps/interfaces/IDs/X-Flavor/LoadOnDemand) and port `toc_test` cases.
-- [ ] 2.4 Port Murmur2 and `FolderFingerprint` (loaded-file traversal, CurseForge per-line includes vs MD5 multiline, case-insensitive resolution, invalid path handling, per-file/folder hashing) and port `fingerprint_test` cases plus fixtures.
+- [x] 2.4 Port Murmur2 and `FolderFingerprint` (loaded-file traversal, CurseForge per-line includes vs MD5 multiline, case-insensitive resolution, invalid path handling, per-file/folder hashing) and port `fingerprint_test` cases plus fixtures.
 - [ ] 2.5 Port safe archive extraction (regular files only, backslash→nested paths, skip symlinks, zip-slip containment), `extractAddonArchive` layout normalization (loose root TOC wrapping, wrapper unwrapping, TOC renaming/flavor suffix stripping) and `orderFolders`; port `addon_service_test` archive cases including backslash entries.
 - [ ] 2.6 Port directory mirror (`mirrorDirectorySync` semantics: copy changed/new, delete missing, exclude handling, preserve excluded files), WoW temp-file predicate, directory size and backup fingerprint (WTF MD5 content, AddOns size/mtime, SHA-1), with tests.
 - [ ] 2.7 Port the dynamic `Limiter` with tests (limit bound, failing task frees slot, limit below one treated as one, dynamic limit change).

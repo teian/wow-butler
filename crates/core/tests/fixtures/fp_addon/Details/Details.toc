@@ -1,0 +1,5 @@
+## Interface: 110200
+## Title: Details!
+## Version: 1.0
+Core.lua
+Libs/AceAddon-3.0.lua
