@@ -18,3 +18,9 @@ path = "src/main.rs"
 wow-butler-core = { path = "../core" }
 wow-butler-sources = { path = "../sources" }
 wow-butler-services = { path = "../services" }
+
+# GPUI + gpui-kit live ONLY in this crate (one-way boundary). `gpui-kit` is the
+# umbrella crate that pins and re-exports the matching `gpui` (0.3.0),
+# `gpui-component`, `gpui-base` and assets, so the app lists it alone.
+# Pinned exactly; upgrade deliberately and re-verify (see docs/parity.md).
+gpui-kit = "=1.1.0"
