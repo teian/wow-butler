@@ -6,6 +6,9 @@
 //! [`wow-butler-sources`] plus the I/O crates it uses; no GPUI, windows, tray
 //! or UI state.
 
+// Keep the one-way crate dependency explicit until source-backed services land.
+use wow_butler_sources as _;
+
 pub mod installation_detector;
 pub mod storage;
 

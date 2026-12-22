@@ -8340,7 +8340,9 @@ dependencies = [
 name = "wow-butler-services"
 version = "1.4.1"
 dependencies = [
+ "path-clean",
  "serde_json",
+ "sha1",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

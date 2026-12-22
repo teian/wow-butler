@@ -16,6 +16,8 @@ wow-butler-sources = { path = "../sources" }
 tokio = { version = "1", features = ["fs", "sync", "rt", "macros", "io-util"] }
 serde_json = "1"
 thiserror = "2"
+path-clean = "1"
+sha1 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"
