@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use wow_butler_core::models::{GameFlavor, WowClientType, WowInstallation};
+use wow_butler_core::models::{GameFlavor, InstalledAddon, WowClientType, WowInstallation};
 use wow_butler_services::zip_backup::{BackupScope, MANIFEST_NAME, ZipBackupService};
 
 fn write(path: &Path, content: &str) {
@@ -232,4 +232,86 @@ async fn prune_deletes_only_old_unsuffixed_archives_and_zero_keeps_all() {
     write(&oldest, "x");
     service.prune(&root, &inst, 0).await.unwrap();
     assert!(oldest.exists());
+}
+
+#[tokio::test]
+async fn restore_recovers_files_preserves_temp_and_creates_pre_restore() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let root = temp.path().join("backups");
+    let service = ZipBackupService;
+    let full = service
+        .create(&root, &inst, &[], BackupScope::all(), None, None)
+        .await
+        .unwrap();
+    write(&inst.wtf_path().join("Config.wtf"), "broken");
+    std::fs::remove_dir_all(inst.addons_path().join("A")).unwrap();
+
+    service
+        .restore(&full, &root, &inst, &[], BackupScope::all())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(inst.wtf_path().join("Config.wtf")).unwrap(),
+        "SET a \"1\""
+    );
+    assert!(inst.addons_path().join("A/A.toc").exists());
+    assert!(inst.wtf_path().join("Account/X/SV.lua.bak").exists());
+    assert!(!inst.client_path_buf().join(".wow-butler-restore").exists());
+    assert!(
+        service
+            .list(&root, &inst)
+            .await
+            .unwrap()
+            .iter()
+            .any(|backup| backup.file_name().contains("_pre-restore.zip"))
+    );
+    assert!(service.read_manifest(&full).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn restore_respects_scope_and_round_trips_manifest_addons() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let root = temp.path().join("backups");
+    let service = ZipBackupService;
+    let addon = InstalledAddon {
+        id: "addon-id".to_string(),
+        name: "A".to_string(),
+        folders: vec!["A".to_string()],
+        ..Default::default()
+    };
+    let backup = service
+        .create(
+            &root,
+            &inst,
+            &[addon],
+            BackupScope::wtf_only(),
+            Some("manifest"),
+            None,
+        )
+        .await
+        .unwrap();
+    let manifest = service.read_manifest(&backup).await.unwrap();
+    assert_eq!(manifest.len(), 1);
+    assert_eq!(manifest[0].id, "addon-id");
+    assert_eq!(manifest[0].folders, ["A"]);
+
+    write(&inst.wtf_path().join("Config.wtf"), "broken");
+    write(&inst.addons_path().join("A/A.toc"), "broken");
+    service
+        .restore(&backup, &root, &inst, &[], BackupScope::wtf_only())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(inst.wtf_path().join("Config.wtf")).unwrap(),
+        "SET a \"1\""
+    );
+    assert_eq!(
+        std::fs::read_to_string(inst.addons_path().join("A/A.toc")).unwrap(),
+        "broken"
+    );
+    assert!(!inst.client_path_buf().join(".wow-butler-restore").exists());
 }

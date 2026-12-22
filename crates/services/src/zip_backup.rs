@@ -7,8 +7,9 @@ use std::time::SystemTime;
 use chrono::{Local, NaiveDateTime};
 use serde_json::{Value, json};
 use walkdir::WalkDir;
+use wow_butler_core::archive::{ArchiveError, extract_archive_safely};
 use wow_butler_core::models::{InstalledAddon, WowInstallation};
-use wow_butler_core::sync::{backup_fingerprint_sync, is_wow_temp_file};
+use wow_butler_core::sync::{backup_fingerprint_sync, is_wow_temp_file, mirror_directory_sync};
 
 pub use wow_butler_core::sync::BackupScope;
 
@@ -22,6 +23,8 @@ pub enum ZipBackupError {
     Zip(#[from] zip::result::ZipError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error("Archivfehler: {0}")]
+    Archive(#[from] ArchiveError),
     #[error("Sicherungsaufgabe fehlgeschlagen: {0}")]
     Task(String),
 }
@@ -179,6 +182,44 @@ impl ZipBackupService {
         Ok(())
     }
 
+    /// Save the current state as `pre-restore`, then restore the selected
+    /// scope through a safely extracted staging directory.
+    pub async fn restore(
+        &self,
+        backup: &ZipBackup,
+        backup_root: &Path,
+        inst: &WowInstallation,
+        current_addons: &[InstalledAddon],
+        scope: BackupScope,
+    ) -> Result<(), ZipBackupError> {
+        self.create(
+            backup_root,
+            inst,
+            current_addons,
+            scope,
+            Some("pre-restore"),
+            None,
+        )
+        .await?;
+        let zip_path = backup.path.clone();
+        let client_path = inst.client_path_buf();
+        tokio::task::spawn_blocking(move || restore_sync(&zip_path, &client_path, scope))
+            .await
+            .map_err(|error| ZipBackupError::Task(error.to_string()))??;
+        Ok(())
+    }
+
+    /// Read the addon records from an archive manifest; foreign or invalid
+    /// archives return `None` rather than failing the caller.
+    pub async fn read_manifest(&self, backup: &ZipBackup) -> Option<Vec<InstalledAddon>> {
+        let manifest = read_manifest_json(&backup.path).await?;
+        let addons = manifest.get("addons")?.as_array()?;
+        addons
+            .iter()
+            .map(|addon| serde_json::from_value(addon.clone()).ok())
+            .collect()
+    }
+
     /// List current and unmerged legacy archives, newest first.
     pub async fn list(
         &self,
@@ -272,6 +313,32 @@ impl ZipBackupService {
         }
         Ok(directory)
     }
+}
+
+fn restore_sync(
+    zip_path: &Path,
+    client_path: &Path,
+    scope: BackupScope,
+) -> Result<(), ZipBackupError> {
+    let staging = client_path.join(".wow-butler-restore");
+    let result = (|| {
+        if staging.exists() {
+            std::fs::remove_dir_all(&staging)?;
+        }
+        let file = std::fs::File::open(zip_path)?;
+        extract_archive_safely(file, &staging)?;
+        let addons = staging.join("Interface/AddOns");
+        if scope.addons && addons.is_dir() {
+            mirror_directory_sync(&addons, &client_path.join("Interface/AddOns"), None)?;
+        }
+        let wtf = staging.join("WTF");
+        if scope.wtf && wtf.is_dir() {
+            mirror_directory_sync(&wtf, &client_path.join("WTF"), Some(&is_wow_temp_file))?;
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    result
 }
 
 async fn read_manifest_json(path: &Path) -> Option<Value> {
