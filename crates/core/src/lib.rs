@@ -8,5 +8,6 @@ pub mod archive;
 pub mod datetime;
 pub mod fingerprint;
 pub mod models;
+pub mod sync;
 pub mod toc;
 pub mod util;
