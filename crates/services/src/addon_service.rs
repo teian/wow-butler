@@ -105,7 +105,8 @@ impl AddonService {
         )
     }
 
-    fn registry(&self) -> SourceRegistry {
+    /// Current source registry, cloned from the injected settings factory.
+    pub fn registry(&self) -> SourceRegistry {
         (self.sources)()
     }
 
@@ -1149,6 +1150,23 @@ impl AddonService {
 }
 
 impl AddonService {
+    /// Remove all folders owned by an addon and return the remaining records.
+    pub async fn uninstall(
+        &self,
+        inst: &WowInstallation,
+        addons: &[InstalledAddon],
+        addon: &InstalledAddon,
+    ) -> Result<Vec<InstalledAddon>, AddonError> {
+        for folder in &addon.folders {
+            remove_path(&inst.addons_path().join(folder)).await?;
+        }
+        Ok(addons
+            .iter()
+            .filter(|candidate| candidate.id != addon.id)
+            .cloned()
+            .collect())
+    }
+
     /// Extract a loose archive into the live AddOns directory, replacing only
     /// folders with the same names. The caller rescans to identify the result.
     pub async fn install_archive(

@@ -24,6 +24,7 @@ use wow_butler_sources::{ApiClient, SharedSource, SourceRegistry};
 struct InstallSource {
     id: AddonSourceId,
     by_id: HashMap<String, RemoteAddon>,
+    search_results: Vec<RemoteAddon>,
 }
 
 impl InstallSource {
@@ -31,6 +32,7 @@ impl InstallSource {
         Self {
             id: AddonSourceId::CurseForge,
             by_id: HashMap::new(),
+            search_results: Vec::new(),
         }
     }
 }
@@ -46,7 +48,7 @@ impl AddonSource for InstallSource {
     }
 
     async fn search(&self, _query: &str, _flavor: GameFlavor) -> SourceResult<Vec<RemoteAddon>> {
-        Ok(Vec::new())
+        Ok(self.search_results.clone())
     }
 
     async fn get_by_id(
@@ -78,11 +80,19 @@ impl AddonSource for InstallSource {
 }
 
 fn registry(source: SharedSource) -> SourceRegistry {
+    registry_many(vec![source])
+}
+
+fn registry_many(sources: Vec<SharedSource>) -> SourceRegistry {
     let settings = AppSettings {
-        source_priority: vec![source.id()],
+        source_priority: sources.iter().map(|source| source.id()).collect(),
         ..Default::default()
     };
-    SourceRegistry::new(&settings, HashMap::from([(source.id(), source)])).unwrap()
+    let sources = sources
+        .into_iter()
+        .map(|source| (source.id(), source))
+        .collect();
+    SourceRegistry::new(&settings, sources).unwrap()
 }
 
 fn service_with_api(api: ApiClient, registry: SourceRegistry) -> AddonService {
@@ -784,4 +794,221 @@ async fn controller_loose_archive_rescans_and_persists_local_addon() {
             .iter()
             .any(|entry| entry.level == LogLevel::Error)
     );
+}
+
+#[tokio::test]
+async fn controller_preferences_and_batch_uninstall_persist() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    for name in ["Local", "Managed"] {
+        let directory = inst.addons_path().join(name);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("main.lua"), name).unwrap();
+    }
+    let local = InstalledAddon {
+        id: "local".to_string(),
+        name: "Local".to_string(),
+        folders: vec!["Local".to_string()],
+        ..Default::default()
+    };
+    let managed = InstalledAddon {
+        id: "managed".to_string(),
+        name: "Managed".to_string(),
+        folders: vec!["Managed".to_string()],
+        source: Some(AddonSourceId::CurseForge),
+        external_id: Some("7".to_string()),
+        ..Default::default()
+    };
+    let storage = Storage::new(temp.path().join("data"));
+    let controller = AddonsController::new(
+        inst.clone(),
+        service(registry(Arc::new(InstallSource::new()))),
+        storage.clone(),
+        AppSettings::default,
+    );
+    controller.set_addons(vec![local.clone(), managed.clone()]);
+    let ids = vec!["local".to_string(), "managed".to_string()];
+
+    controller.set_auto_update(&managed, false).await;
+    controller.set_ignored(&ids, true).await;
+    controller.set_pinned(&ids, true).await;
+    controller.set_external(&ids, true).await;
+    controller.set_channel(&local, ReleaseChannel::Beta).await;
+
+    let state = controller.state();
+    let local_state = state
+        .addons
+        .iter()
+        .find(|addon| addon.id == "local")
+        .unwrap();
+    assert_eq!(local_state.channel, ReleaseChannel::Beta);
+    assert!(local_state.external && local_state.ignored && local_state.pinned);
+    let managed_state = state
+        .addons
+        .iter()
+        .find(|addon| addon.id == "managed")
+        .unwrap();
+    assert!(!managed_state.external && !managed_state.auto_update);
+    assert!(managed_state.ignored && managed_state.pinned);
+    assert_eq!(storage.load_addons(&inst.id).await.len(), 2);
+
+    controller.uninstall_many(&[local, managed]).await;
+    assert!(controller.state().addons.is_empty());
+    assert!(!inst.addons_path().join("Local").exists());
+    assert!(!inst.addons_path().join("Managed").exists());
+    assert!(
+        controller
+            .logs()
+            .iter()
+            .any(|entry| entry.level == LogLevel::Info)
+    );
+    assert!(storage.load_addons(&inst.id).await.is_empty());
+}
+
+#[tokio::test]
+async fn controller_find_assign_and_reset_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let folder = inst.addons_path().join("Foo");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("Foo.toc"), "## Title: Foo\n## Version: 1.0\n").unwrap();
+    let mut wago_remote = remote(
+        "99",
+        "Foo",
+        "https://cdn.example.invalid/wago.zip".to_string(),
+    );
+    wago_remote.source = AddonSourceId::Wago;
+    let mut wago = InstallSource::new();
+    wago.id = AddonSourceId::Wago;
+    wago.search_results = vec![wago_remote.clone()];
+    wago.by_id.insert("99".to_string(), wago_remote);
+    let registry = registry_many(vec![Arc::new(InstallSource::new()), Arc::new(wago)]);
+    let controller = AddonsController::new(
+        inst.clone(),
+        service(registry),
+        Storage::new(temp.path().join("data")),
+        AppSettings::default,
+    );
+    let addon = InstalledAddon {
+        id: "a".to_string(),
+        name: "Foo".to_string(),
+        folders: vec!["Foo".to_string()],
+        source: Some(AddonSourceId::CurseForge),
+        external_id: Some("7".to_string()),
+        author: Some("Author".to_string()),
+        installed_version: Some("1.0".to_string()),
+        ..Default::default()
+    };
+    controller.set_addons(vec![addon.clone()]);
+
+    assert_eq!(controller.find_alternatives(&addon).await, 1);
+    let alternative = controller.state().addons[0].alternatives[0].clone();
+    assert_eq!(alternative.key(), "wago:99");
+    controller.set_primary_source(&addon, &alternative).await;
+    let state = controller.state();
+    assert_eq!(state.addons[0].source, Some(AddonSourceId::Wago));
+    assert!(state.addons[0].manual_source);
+    assert!(
+        state.addons[0]
+            .alternatives
+            .iter()
+            .any(|alternative| alternative.key() == "curseforge:7")
+    );
+
+    controller.reset_primary_source(&addon).await;
+    assert!(!controller.state().addons[0].manual_source);
+}
+
+#[tokio::test]
+async fn controller_initial_load_checks_and_auto_updates() {
+    let server = MockServer::start().await;
+    let body = zip_bytes(&[("Foo/Foo.toc", "## Title: Foo\n"), ("Foo/main.lua", "new")]);
+    Mock::given(method("GET"))
+        .and(path("/startup.zip"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+        .mount(&server)
+        .await;
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let folder = inst.addons_path().join("Foo");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("Foo.toc"), "## Title: Foo\n## Version: 1.0\n").unwrap();
+    let remote = remote("7", "Foo", format!("{}/startup.zip", server.uri()));
+    let mut source = InstallSource::new();
+    source.by_id.insert("7".to_string(), remote.clone());
+    let storage = Storage::new(temp.path().join("data"));
+    let addon = target(&remote);
+    storage
+        .save_addons(&inst.id, std::slice::from_ref(&addon))
+        .await
+        .unwrap();
+    let settings = AppSettings {
+        check_on_start: true,
+        auto_update: true,
+        parallel_downloads: 1,
+        backup_before_update: false,
+        ..Default::default()
+    };
+    let controller = AddonsController::new(
+        inst.clone(),
+        service(registry(Arc::new(source))),
+        storage.clone(),
+        move || settings.clone(),
+    );
+
+    controller.initial_load().await;
+
+    let state = controller.state();
+    assert!(state.loaded && !state.checking);
+    assert!(state.queue_done());
+    let installed = state
+        .addons
+        .iter()
+        .find(|candidate| candidate.id == addon.id)
+        .unwrap();
+    assert_eq!(
+        installed.installed_release_id.as_deref(),
+        Some(remote.releases[0].id.as_str())
+    );
+    assert!(inst.addons_path().join("Foo/main.lua").exists());
+    assert_eq!(storage.load_addons(&inst.id).await.len(), 1);
+
+    controller.after_restore(None).await;
+    assert!(!controller.state().checking);
+}
+
+#[tokio::test]
+async fn controller_install_from_manifest_installs_only_missing() {
+    let server = MockServer::start().await;
+    let body = zip_bytes(&[("Foo/Foo.toc", "## Title: Foo\n")]);
+    Mock::given(method("GET"))
+        .and(path("/manifest.zip"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+        .mount(&server)
+        .await;
+    let temp = tempfile::tempdir().unwrap();
+    let inst = installation(&temp);
+    let remote = remote("7", "Foo", format!("{}/manifest.zip", server.uri()));
+    let mut source = InstallSource::new();
+    source.by_id.insert("7".to_string(), remote.clone());
+    let controller = AddonsController::new(
+        inst.clone(),
+        service(registry(Arc::new(source))),
+        Storage::new(temp.path().join("data")),
+        AppSettings::default,
+    );
+    let entry = target(&remote);
+
+    assert_eq!(
+        controller
+            .install_from_manifest(std::slice::from_ref(&entry))
+            .await,
+        1
+    );
+    assert!(inst.addons_path().join("Foo/Foo.toc").exists());
+    assert_eq!(controller.install_from_manifest(&[entry]).await, 0);
+    controller
+        .after_restore(Some(controller.state().addons.clone()))
+        .await;
+    assert_eq!(controller.state().addons.len(), 1);
 }

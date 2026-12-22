@@ -3,16 +3,17 @@
 //! Downloads run through an async dynamic limiter. Applies and persistence are
 //! serialized so concurrent prepares cannot overwrite each other's records.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use futures::future::join_all;
+use wow_butler_core::datetime::format_flutter;
 use wow_butler_core::models::AddonRelease;
 use wow_butler_core::models::{
-    AppSettings, InstalledAddon, ReleaseChannel, RemoteAddon, WowInstallation,
+    AddonAlternative, AppSettings, InstalledAddon, ReleaseChannel, RemoteAddon, WowInstallation,
 };
 
 use crate::addon_service::{AddonError, AddonService, PreparedInstall, ProgressCallback};
@@ -581,5 +582,360 @@ impl AddonsController {
                 false
             }
         }
+    }
+}
+
+impl AddonsController {
+    /// Initial storage load, reconciliation and optional startup update check.
+    pub async fn initial_load(&self) {
+        self.load().await;
+        self.rescan(false).await;
+        if (self.settings)().check_on_start {
+            self.check_updates(true).await;
+        }
+    }
+
+    /// Adopt a restored manifest, then rescan and refresh update metadata.
+    pub async fn after_restore(&self, manifest: Option<Vec<InstalledAddon>>) {
+        if let Some(manifest) = manifest {
+            let result = {
+                let _guard = self.serial.lock().await;
+                self.commit(manifest).await
+            };
+            if let Err(error) = result {
+                self.log(
+                    LogLevel::Error,
+                    format!("Wiederherstellung fehlgeschlagen: {error}"),
+                );
+                return;
+            }
+        }
+        self.rescan(false).await;
+        self.check_updates(false).await;
+    }
+
+    /// Refresh releases and optionally install eligible automatic updates.
+    pub async fn check_updates(&self, auto_update: bool) {
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.checking {
+                return;
+            }
+            state.checking = true;
+        }
+        let result: Result<(), ControllerError> = async {
+            let _guard = self.serial.lock().await;
+            let result = self
+                .service
+                .check_updates(&self.installation, &self.state().addons)
+                .await;
+            let warnings = result.warnings.clone();
+            self.commit(result.addons).await?;
+            for warning in warnings {
+                self.log(LogLevel::Warning, warning);
+            }
+            Ok(())
+        }
+        .await;
+        match result {
+            Ok(()) => {
+                self.state.lock().unwrap().last_checked =
+                    Some(format_flutter(chrono::Local::now().naive_local(), false));
+            }
+            Err(error) => self.log(
+                LogLevel::Error,
+                format!("Update-Prüfung fehlgeschlagen: {error}"),
+            ),
+        }
+        self.state.lock().unwrap().checking = false;
+
+        if auto_update && (self.settings)().auto_update {
+            let targets: Vec<InstalledAddon> = self
+                .state()
+                .updatable()
+                .into_iter()
+                .filter(|addon| addon.auto_update)
+                .collect();
+            self.update_many(&targets).await;
+        }
+    }
+
+    async fn modify<F>(&self, ids: &HashSet<String>, modify: F) -> Result<(), ControllerError>
+    where
+        F: Fn(&InstalledAddon) -> InstalledAddon,
+    {
+        let _guard = self.serial.lock().await;
+        let updated = self
+            .state()
+            .addons
+            .iter()
+            .map(|addon| {
+                if ids.contains(&addon.id) {
+                    modify(addon)
+                } else {
+                    addon.clone()
+                }
+            })
+            .collect();
+        self.commit(updated).await
+    }
+
+    async fn modify_logged<F>(&self, ids: &HashSet<String>, modify: F) -> bool
+    where
+        F: Fn(&InstalledAddon) -> InstalledAddon,
+    {
+        match self.modify(ids, modify).await {
+            Ok(()) => true,
+            Err(error) => {
+                self.log(LogLevel::Error, format!("Änderung fehlgeschlagen: {error}"));
+                false
+            }
+        }
+    }
+
+    pub async fn set_channel(&self, addon: &InstalledAddon, channel: ReleaseChannel) {
+        let ids = HashSet::from([addon.id.clone()]);
+        if self
+            .modify_logged(&ids, |addon| {
+                let mut addon = addon.clone();
+                addon.channel = channel;
+                addon
+            })
+            .await
+        {
+            self.check_updates(false).await;
+        }
+    }
+
+    pub async fn set_auto_update(&self, addon: &InstalledAddon, value: bool) {
+        let ids = HashSet::from([addon.id.clone()]);
+        self.modify_logged(&ids, |addon| {
+            let mut addon = addon.clone();
+            addon.auto_update = value;
+            addon
+        })
+        .await;
+    }
+
+    pub async fn set_ignored(&self, ids: &[String], value: bool) {
+        let ids: HashSet<String> = ids.iter().cloned().collect();
+        self.modify_logged(&ids, |addon| {
+            let mut addon = addon.clone();
+            addon.ignored = value;
+            addon
+        })
+        .await;
+    }
+
+    pub async fn set_pinned(&self, ids: &[String], value: bool) {
+        let ids: HashSet<String> = ids.iter().cloned().collect();
+        self.modify_logged(&ids, |addon| {
+            let mut addon = addon.clone();
+            addon.pinned = value;
+            addon
+        })
+        .await;
+    }
+
+    pub async fn set_external(&self, ids: &[String], value: bool) {
+        let ids: HashSet<String> = ids.iter().cloned().collect();
+        self.modify_logged(&ids, |addon| {
+            let mut addon = addon.clone();
+            if !addon.is_managed() {
+                addon.external = value;
+            }
+            addon
+        })
+        .await;
+    }
+
+    pub async fn assign_source(&self, addon: &InstalledAddon, remote: &RemoteAddon) {
+        let ids = HashSet::from([addon.id.clone()]);
+        if self
+            .modify_logged(&ids, |addon| self.service.relink(addon, remote, true))
+            .await
+        {
+            self.log(
+                LogLevel::Success,
+                format!(
+                    "{} ist jetzt {} zugeordnet",
+                    remote.name,
+                    remote.source.label()
+                ),
+            );
+        }
+    }
+
+    pub async fn set_primary_source(&self, addon: &InstalledAddon, alternative: &AddonAlternative) {
+        let registry = self.service.registry();
+        let Some(source) = registry.get(alternative.source).cloned() else {
+            self.log(
+                LogLevel::Error,
+                format!("Quelle nicht konfiguriert: {}", alternative.source.label()),
+            );
+            return;
+        };
+        if !source.is_available() {
+            self.log(
+                LogLevel::Error,
+                format!(
+                    "{}: {}",
+                    source.id().label(),
+                    source
+                        .unavailable_reason()
+                        .unwrap_or_else(|| "null".to_string())
+                ),
+            );
+            return;
+        }
+        match source
+            .get_by_id(&alternative.external_id, self.installation.flavor)
+            .await
+        {
+            Ok(Some(remote)) => self.assign_source(addon, &remote).await,
+            Ok(None) => self.log(
+                LogLevel::Error,
+                format!(
+                    "{} ist auf {} nicht mehr verfügbar.",
+                    alternative.name,
+                    source.id().label()
+                ),
+            ),
+            Err(error) => self.log(LogLevel::Error, format!("{}: {error}", addon.name)),
+        }
+    }
+
+    pub async fn reset_primary_source(&self, addon: &InstalledAddon) {
+        let ids = HashSet::from([addon.id.clone()]);
+        if self
+            .modify_logged(&ids, |addon| {
+                let mut addon = addon.clone();
+                addon.manual_source = false;
+                addon
+            })
+            .await
+        {
+            self.rescan(false).await;
+        }
+    }
+
+    pub async fn find_alternatives(&self, addon: &InstalledAddon) -> usize {
+        let mut warnings = Vec::new();
+        let found = self
+            .service
+            .with_alternatives(&self.installation, addon, &mut warnings)
+            .await;
+        for warning in warnings {
+            self.log(LogLevel::Warning, warning);
+        }
+        let count = found.alternatives.len();
+        let ids = HashSet::from([addon.id.clone()]);
+        if self
+            .modify_logged(&ids, move |addon| {
+                let mut addon = addon.clone();
+                addon.alternatives = found.alternatives.clone();
+                addon.alternatives_checked_at = found.alternatives_checked_at.clone();
+                addon
+            })
+            .await
+        {
+            count
+        } else {
+            0
+        }
+    }
+
+    pub async fn uninstall(&self, addon: &InstalledAddon) {
+        self.uninstall_many(std::slice::from_ref(addon)).await;
+    }
+
+    pub async fn uninstall_many(&self, addons: &[InstalledAddon]) {
+        if addons.is_empty() {
+            return;
+        }
+        let result: Result<(), ControllerError> = async {
+            let _guard = self.serial.lock().await;
+            let mut list = self.state().addons;
+            for addon in addons {
+                list = self
+                    .service
+                    .uninstall(&self.installation, &list, addon)
+                    .await?;
+            }
+            self.commit(list).await?;
+            Ok(())
+        }
+        .await;
+        match result {
+            Ok(()) => {
+                let message = if addons.len() == 1 {
+                    format!("{} deinstalliert", addons[0].name)
+                } else {
+                    format!("{} Addons deinstalliert", addons.len())
+                };
+                self.log(LogLevel::Info, message);
+            }
+            Err(error) => self.log(
+                LogLevel::Error,
+                format!("Deinstallation fehlgeschlagen: {error}"),
+            ),
+        }
+    }
+
+    /// Install managed manifest entries missing from the current state.
+    pub async fn install_from_manifest(&self, manifest: &[InstalledAddon]) -> usize {
+        let registry = self.service.registry();
+        let current = self.state().addons;
+        let entries: Vec<InstalledAddon> = manifest
+            .iter()
+            .filter(|entry| {
+                entry.is_managed()
+                    && !current
+                        .iter()
+                        .any(|addon| addon.remote_key() == entry.remote_key())
+            })
+            .cloned()
+            .collect();
+        let results = join_all(entries.into_iter().map(|entry| {
+            let registry = registry.clone();
+            async move {
+                let result: Result<bool, AddonError> = async {
+                    let Some(source_id) = entry.source else {
+                        return Ok(false);
+                    };
+                    let Some(source) = registry.get(source_id).cloned() else {
+                        return Ok(false);
+                    };
+                    if !source.is_available() {
+                        return Ok(false);
+                    }
+                    let remote = source
+                        .get_by_id(
+                            entry.external_id.as_deref().unwrap_or_default(),
+                            self.installation.flavor,
+                        )
+                        .await?;
+                    let Some(remote) = remote else {
+                        return Ok(false);
+                    };
+                    let Some(release) = remote.latest_for(entry.channel).cloned() else {
+                        return Ok(false);
+                    };
+                    Ok(self
+                        .install(&remote, &release, Some(entry.channel), None)
+                        .await)
+                }
+                .await;
+                match result {
+                    Ok(installed) => installed,
+                    Err(error) => {
+                        self.log(LogLevel::Error, format!("{}: {error}", entry.name));
+                        false
+                    }
+                }
+            }
+        }))
+        .await;
+        results.into_iter().filter(|installed| *installed).count()
     }
 }

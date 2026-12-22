@@ -55,7 +55,7 @@
 - [x] 5.8 Port website download watcher: snapshot polling, size stabilization, filename duplicate matching, addon-name mention matching, exact-first priority, cancel; port `DownloadWatcher` tests.
 - [x] 5.9 Implement website-install flow logic: open website URL, watch configured/system downloads, manual archive pick with mismatch confirmation, prepareFile/apply, failure resume/re-arm, close on success; tests.
 - [x] 5.10 Implement loose archive installation (`installArchive`) with safe extraction/staging, AddOns replacement, rescan/identification and success/error logging; tests.
-- [ ] 5.11 Implement the per-installation addons controller/state: initial load + rescan + checkOnStart, serial mutation queue, persistence after each mutation, preferences (channel/pin/ignore/autoUpdate/external/assign/setPrimary/reset/findAlternatives), uninstall batch, install from Discover, installFromManifest, afterRestore(manifest) rescan/check, activity/log warnings; add integration tests.
+- [x] 5.11 Implement the per-installation addons controller/state: initial load + rescan + checkOnStart, serial mutation queue, persistence after each mutation, preferences (channel/pin/ignore/autoUpdate/external/assign/setPrimary/reset/findAlternatives), uninstall batch, install from Discover, installFromManifest, afterRestore(manifest) rescan/check, activity/log warnings; add integration tests.
 
 ## 6. Backups and scheduler
 
