@@ -931,6 +931,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "chrono"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
+dependencies = [
+ "num-traits",
+ "serde",
+]
+
+[[package]]
 name = "cipher"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8206,6 +8216,8 @@ dependencies = [
 name = "wow-butler-core"
 version = "1.4.1"
 dependencies = [
+ "chrono",
+ "regex",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
