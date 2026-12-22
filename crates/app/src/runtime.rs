@@ -1,5 +1,6 @@
 //! Application initialization and service composition, independent of GPUI.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -51,6 +52,7 @@ pub struct AppState {
     pub settings: AppSettings,
     pub selected_installation_id: Option<String>,
     pub view: AppView,
+    pub detail_id: Option<String>,
     pub theme_mode: AppThemeMode,
 }
 
@@ -76,7 +78,25 @@ impl AppState {
             settings,
             selected_installation_id,
             view,
+            detail_id: None,
             theme_mode,
+        }
+    }
+
+    /// Navigate to a top-level view, resetting detail-specific state like
+    /// Flutter's `NavController.go`.
+    pub fn go(&mut self, view: AppView) {
+        self.view = view;
+        self.detail_id = None;
+    }
+
+    /// Select an installation and leave local addon detail on installation
+    /// switch, matching the Flutter sidebar behavior.
+    pub fn select_installation(&mut self, installation_id: String) {
+        self.settings.selected_installation_id = Some(installation_id.clone());
+        self.selected_installation_id = Some(installation_id);
+        if self.view == AppView::Detail {
+            self.go(AppView::Installed);
         }
     }
 }
@@ -91,6 +111,7 @@ pub struct AppServices {
     installation_manager: InstallationManager,
     activity: ActivityLog,
     state: Arc<Mutex<AppState>>,
+    controllers: Arc<Mutex<HashMap<String, AddonsController>>>,
 }
 
 impl AppServices {
@@ -130,11 +151,18 @@ impl AppServices {
             installation_manager,
             activity: ActivityLog::default(),
             state: Arc::new(Mutex::new(state)),
+            controllers: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
     pub fn state(&self) -> AppState {
         self.state.lock().unwrap().clone()
+    }
+
+    /// Apply an optimistic UI navigation/state change to the same state that
+    /// `update_settings` refreshes. GPUI reads a fresh snapshot on every render.
+    pub fn update_state(&self, update: impl FnOnce(&mut AppState)) {
+        update(&mut self.state.lock().unwrap());
     }
 
     pub fn settings(&self) -> AppSettings {
@@ -185,13 +213,19 @@ impl AppServices {
     }
 
     pub fn addons_controller(&self, inst: &WowInstallation) -> AddonsController {
-        let settings = self.settings.clone();
-        AddonsController::new(
-            inst.clone(),
-            self.addon_service.clone(),
-            self.storage.clone(),
-            move || settings.lock().unwrap().clone(),
-        )
+        let mut controllers = self.controllers.lock().unwrap();
+        controllers
+            .entry(inst.id.clone())
+            .or_insert_with(|| {
+                let settings = self.settings.clone();
+                AddonsController::new(
+                    inst.clone(),
+                    self.addon_service.clone(),
+                    self.storage.clone(),
+                    move || settings.lock().unwrap().clone(),
+                )
+            })
+            .clone()
     }
 
     pub fn backup_controller(&self) -> BackupController {
@@ -222,7 +256,7 @@ fn registry(api: &ApiClient, settings: &AppSettings) -> SourceRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wow_butler_core::models::{GameFlavor, WowClientType};
+    use wow_butler_core::models::{GameFlavor, InstalledAddon, WowClientType};
     use wow_butler_services::DetectorPlatform;
 
     fn installation(id: &str, path: &std::path::Path) -> WowInstallation {
@@ -244,8 +278,54 @@ mod tests {
         assert_eq!(state.selected_installation_id, None);
         let state = AppState::with_start_view(settings, Some("browse"));
         assert_eq!(state.view, AppView::Browse);
-        assert_eq!(AppView::parse("browseDetail"), Some(AppView::BrowseDetail));
+        for (name, expected) in [
+            ("installed", AppView::Installed),
+            ("browse", AppView::Browse),
+            ("detail", AppView::Detail),
+            ("browseDetail", AppView::BrowseDetail),
+            ("backups", AppView::Backups),
+            ("settings", AppView::Settings),
+            ("onboarding", AppView::Onboarding),
+        ] {
+            assert_eq!(AppView::parse(name), Some(expected));
+        }
         assert_eq!(AppView::parse("invalid"), None);
+        let settings = AppSettings {
+            installations: vec![installation("a", std::path::Path::new("/wow/_retail_"))],
+            ..Default::default()
+        };
+        assert_eq!(
+            AppState::with_start_view(settings, Some("invalid")).view,
+            AppView::Installed
+        );
+
+        let mut state = AppState::with_start_view(AppSettings::default(), Some("detail"));
+        state.detail_id = Some("addon-id".to_string());
+        state.go(AppView::Backups);
+        assert_eq!(state.view, AppView::Backups);
+        assert_eq!(state.detail_id, None);
+    }
+
+    #[test]
+    fn installation_selection_leaves_local_detail() {
+        let settings = AppSettings {
+            installations: vec![
+                installation("a", std::path::Path::new("/wow/a")),
+                installation("b", std::path::Path::new("/wow/b")),
+            ],
+            selected_installation_id: Some("a".to_string()),
+            ..Default::default()
+        };
+        let mut state = AppState::with_start_view(settings, Some("detail"));
+        state.detail_id = Some("addon".to_string());
+        state.select_installation("b".to_string());
+        assert_eq!(state.selected_installation_id.as_deref(), Some("b"));
+        assert_eq!(
+            state.settings.selected_installation_id.as_deref(),
+            Some("b")
+        );
+        assert_eq!(state.view, AppView::Installed);
+        assert_eq!(state.detail_id, None);
     }
 
     #[cfg(unix)]
@@ -276,6 +356,15 @@ mod tests {
         assert_eq!(state.selected_installation_id.as_deref(), Some("b"));
         assert_eq!(state.view, AppView::Installed);
 
+        let installation = state.settings.installations[0].clone();
+        let first = services.addons_controller(&installation);
+        first.set_addons(vec![InstalledAddon {
+            id: "shared".to_string(),
+            ..Default::default()
+        }]);
+        let second = services.addons_controller(&installation);
+        assert_eq!(second.state().addons[0].id, "shared");
+
         services
             .update_settings(|settings| settings.theme_mode = AppThemeMode::Dark)
             .await
@@ -283,6 +372,8 @@ mod tests {
         let backup = services.backup_controller();
         assert_eq!(backup.settings().theme_mode, AppThemeMode::Dark);
         assert_eq!(services.state().theme_mode, AppThemeMode::Dark);
+        services.update_state(|state| state.go(AppView::Backups));
+        assert_eq!(services.state().view, AppView::Backups);
         services.record_error("initialization failed");
         assert_eq!(services.activity().error_count(), 1);
     }

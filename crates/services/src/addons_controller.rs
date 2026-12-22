@@ -71,6 +71,10 @@ pub enum QueueStage {
 pub struct QueueItem {
     pub addon_id: String,
     pub name: String,
+    /// Version before this queued operation, when known. The desktop-shell
+    /// spec requires current → target in the queue even though Flutter 1.4.1
+    /// renders only the target.
+    pub from_version: Option<String>,
     pub to_version: String,
     pub progress: f64,
     pub stage: QueueStage,
@@ -82,6 +86,7 @@ impl QueueItem {
         Self {
             addon_id: addon.id.clone(),
             name: addon.name.clone(),
+            from_version: addon.installed_version.clone(),
             to_version,
             progress: 0.0,
             stage: QueueStage::Waiting,

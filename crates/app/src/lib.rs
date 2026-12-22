@@ -13,6 +13,7 @@ pub mod design;
 pub mod paths;
 pub mod platform;
 pub mod runtime;
+pub mod shell;
 mod theme;
 
 pub use app::run;

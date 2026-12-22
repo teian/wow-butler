@@ -1,24 +1,34 @@
 //! Root GPUI view and window setup.
 //!
-//! Opens a frameless 1260x800 (min 1040x640) centered window with a custom
-//! 40px title bar and applies the shared slate design system.
+//! Opens a frameless 1260x800 (min 1040x640) centered window and renders the
+//! application shell: custom title bar, sidebar, content, update queue and
+//! status bar. Feature pages replace the content placeholder in later tasks.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::OnceLock;
-use std::time::Duration;
 
+use gpui_kit::component::Sizable as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::activity::ActivityLog;
-use crate::design::{ButtonKind, Icon, IconName, apply_theme, assets, button, progress};
+use crate::design::{
+    Icon, IconName, apply_theme, assets, icon_button, progress_with_style, with_tooltip,
+};
 use crate::runtime::{AppServices, AppState, AppView, InitError};
-use crate::theme::{Accents, FONT_SANS, ThemeMode, Tokens};
-use wow_butler_core::models::{AppSettings, AppThemeMode};
+use crate::shell::{
+    installation_version, is_onboarding, queue_stage_style, queue_summary, shell_color,
+    status_summary, subtitle_for, version_transition, view_label,
+};
+use crate::theme::{Accents, FONT_MONO, FONT_SANS, ThemeMode, Tokens, fl};
+use wow_butler_core::models::{AppSettings, AppThemeMode, WowInstallation};
 use wow_butler_core::strings::ui;
+use wow_butler_services::{AddonsController, AddonsState, QueueItem, QueueStage};
 
 /// Shared multi-thread tokio runtime for background services (downloads,
 /// scans, backups). Tasks spawned on it report progress over channels that a
-/// GPUI foreground task forwards into entity updates (task 1.6).
+/// GPUI foreground task forwards into entity updates.
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
 fn runtime() -> &'static tokio::runtime::Runtime {
@@ -30,20 +40,19 @@ fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
-/// Root view: owns the theme mode and the title-bar subtitle.
+/// Root view: owns theme mode and UI snapshots. `AppServices` owns the shared
+/// state and per-installation controller registry; this view refreshes its state
+/// snapshot on every render and loads each shared controller once.
 pub struct Root {
     services: Option<AppServices>,
     state: AppState,
     activity: ActivityLog,
     initial_error: Option<String>,
     theme_mode: ThemeMode,
-    subtitle: SharedString,
     icon_dark: Arc<Image>,
     icon_light: Arc<Image>,
-    /// Demo background-task progress (task 1.6 spike), 0.0..=1.0.
-    progress: f32,
-    /// Result of the demo folder dialog (task 1.5 spike).
-    picked_folder: Option<String>,
+    controllers: HashMap<String, AddonsController>,
+    queue_expanded: bool,
 }
 
 impl Root {
@@ -59,41 +68,99 @@ impl Root {
             .map(|services| services.state())
             .unwrap_or_else(|| AppState::with_start_view(AppSettings::default(), None));
         let theme_mode = configured_theme_mode(&state);
-        let initializing = services.is_none() && initial_error.is_none();
-        let subtitle = if initializing {
-            "Initialisierung…".into()
-        } else if initial_error.is_some() {
-            "Initialisierung fehlgeschlagen".into()
-        } else {
-            subtitle_for(&state)
-        };
-        let root = Self {
+        let mut root = Self {
             services,
             state,
             activity,
             initial_error,
             theme_mode,
-            subtitle,
             icon_dark: assets::logo(true),
             icon_light: assets::logo(false),
-            progress: 0.0,
-            picked_folder: None,
+            controllers: HashMap::new(),
+            queue_expanded: true,
         };
+        root.ensure_controllers(cx);
         let system_dark = is_system_dark(window);
         apply_theme(cx, root.theme_mode, system_dark);
         root
     }
 
-    fn selected_installation_label(&self) -> Option<String> {
-        self.services
-            .as_ref()
-            .and_then(|services| services.selected_installation())
-            .or_else(|| self.state.settings.selected_installation().cloned())
-            .map(|installation| installation.label)
+    /// Refresh the local snapshot from the composition root so settings changes
+    /// made by any current or future page are visible on the next render.
+    fn refresh_state(&mut self) {
+        if let Some(services) = &self.services {
+            self.state = services.state();
+        }
+    }
+
+    fn selected_installation(&self) -> Option<WowInstallation> {
+        self.state.settings.selected_installation().cloned()
+    }
+
+    fn selected_controller(&self) -> Option<&AddonsController> {
+        let installation = self.selected_installation()?;
+        self.controllers.get(&installation.id)
+    }
+
+    fn selected_addons_state(&self) -> Option<AddonsState> {
+        self.selected_controller().map(AddonsController::state)
+    }
+
+    fn controller_state(&self, installation_id: &str) -> AddonsState {
+        self.controllers
+            .get(installation_id)
+            .map(AddonsController::state)
+            .unwrap_or_default()
     }
 
     fn is_initializing(&self) -> bool {
         self.services.is_none() && self.initial_error.is_none()
+    }
+
+    fn subtitle(&self) -> SharedString {
+        if self.is_initializing() {
+            return "Initialisierung…".into();
+        }
+        if self.initial_error.is_some() {
+            return "Initialisierung fehlgeschlagen".into();
+        }
+        let addons = self.selected_addons_state();
+        subtitle_for(&self.state, addons.as_ref()).into()
+    }
+
+    fn ensure_controllers(&mut self, cx: &mut Context<Self>) {
+        let Some(services) = self.services.clone() else {
+            return;
+        };
+        for installation in services.settings().installations {
+            self.ensure_controller(&installation, cx);
+        }
+    }
+
+    fn ensure_controller(
+        &mut self,
+        installation: &WowInstallation,
+        cx: &mut Context<Self>,
+    ) -> Option<AddonsController> {
+        if let Some(controller) = self.controllers.get(&installation.id) {
+            return Some(controller.clone());
+        }
+        let controller = self.services.as_ref()?.addons_controller(installation);
+        self.controllers
+            .insert(installation.id.clone(), controller.clone());
+        let loading = controller.clone();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        runtime().spawn(async move {
+            loading.load().await;
+            let _ = tx.send(());
+        });
+        cx.spawn(async move |weak, cx| {
+            if rx.recv().await.is_some() {
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
+        Some(controller)
     }
 
     fn complete_initialization(
@@ -107,55 +174,115 @@ impl Root {
             Some(Ok(services)) => {
                 self.state = services.state();
                 self.theme_mode = configured_theme_mode(&self.state);
-                self.subtitle = subtitle_for(&self.state);
                 self.services = Some(services);
                 self.initial_error = None;
+                self.ensure_controllers(cx);
             }
             Some(Err(error)) => {
                 let message = format!("Initialisierung fehlgeschlagen: {error}");
                 activity.error(message.clone());
                 self.initial_error = Some(message);
-                self.subtitle = "Initialisierung fehlgeschlagen".into();
             }
             None => {
                 let message = "Initialisierung fehlgeschlagen: kein Ergebnis".to_string();
                 activity.error(message.clone());
                 self.initial_error = Some(message);
-                self.subtitle = "Initialisierung fehlgeschlagen".into();
             }
         }
         apply_theme(cx, self.theme_mode, system_dark);
         cx.notify();
     }
 
-    fn persist_theme_mode(&self, cx: &mut Context<Self>) {
+    fn persist_settings(
+        &self,
+        cx: &mut Context<Self>,
+        update: impl FnOnce(&mut AppSettings) + Send + 'static,
+        error_prefix: &'static str,
+    ) {
         let Some(services) = self.services.clone() else {
             return;
-        };
-        let mode = match self.theme_mode {
-            ThemeMode::System => AppThemeMode::System,
-            ThemeMode::Light => AppThemeMode::Light,
-            ThemeMode::Dark => AppThemeMode::Dark,
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Option<String>>();
         runtime().spawn(async move {
             let error = services
-                .update_settings(|settings| settings.theme_mode = mode)
+                .update_settings(update)
                 .await
                 .err()
                 .map(|error| error.to_string());
             let _ = tx.send(error);
         });
         cx.spawn(async move |weak, cx| {
-            if let Some(Some(error)) = rx.recv().await {
+            if let Some(error) = rx.recv().await {
                 let _ = weak.update(cx, |root, cx| {
-                    root.activity
-                        .error(format!("Design konnte nicht gespeichert werden: {error}"));
+                    root.refresh_state();
+                    if let Some(error) = error {
+                        root.activity.error(format!("{error_prefix}: {error}"));
+                    }
                     cx.notify();
                 });
             }
         })
         .detach();
+    }
+
+    fn persist_theme_mode(&mut self, cx: &mut Context<Self>) {
+        let mode = match self.theme_mode {
+            ThemeMode::System => AppThemeMode::System,
+            ThemeMode::Light => AppThemeMode::Light,
+            ThemeMode::Dark => AppThemeMode::Dark,
+        };
+        if let Some(services) = self.services.clone() {
+            services.update_state(|state| state.theme_mode = mode);
+            self.state = services.state();
+        }
+        self.persist_settings(
+            cx,
+            move |settings| settings.theme_mode = mode,
+            "Design konnte nicht gespeichert werden",
+        );
+    }
+
+    fn select_installation(&mut self, installation_id: String, cx: &mut Context<Self>) {
+        let Some(installation) = self
+            .state
+            .settings
+            .installations
+            .iter()
+            .find(|installation| installation.id == installation_id)
+            .cloned()
+        else {
+            return;
+        };
+        if let Some(services) = self.services.clone() {
+            services.update_state(|state| state.select_installation(installation_id.clone()));
+            self.state = services.state();
+        } else {
+            self.state.select_installation(installation_id.clone());
+        }
+        self.ensure_controller(&installation, cx);
+        self.persist_settings(
+            cx,
+            move |settings| settings.selected_installation_id = Some(installation_id),
+            "Installation konnte nicht gespeichert werden",
+        );
+        cx.notify();
+    }
+
+    fn go(&mut self, view: AppView, cx: &mut Context<Self>) {
+        if let Some(services) = self.services.clone() {
+            services.update_state(|state| state.go(view));
+            self.state = services.state();
+        } else {
+            self.state.go(view);
+        }
+        cx.notify();
+    }
+
+    fn clear_queue(&self, cx: &mut Context<Self>) {
+        if let Some(controller) = self.selected_controller() {
+            controller.clear_queue();
+            cx.notify();
+        }
     }
 
     fn is_dark(&self, system_dark: bool) -> bool {
@@ -179,7 +306,7 @@ impl Root {
         } else {
             self.icon_light.clone()
         };
-        let subtitle = self.subtitle.clone();
+        let subtitle = self.subtitle();
 
         div()
             .flex()
@@ -191,8 +318,6 @@ impl Root {
             .bg(tokens.side)
             .border_b_1()
             .border_color(tokens.line)
-            // Drag region: everything left of the window controls moves the
-            // window. Buttons are siblings, so clicking them never drags.
             .child(
                 div()
                     .flex_1()
@@ -201,8 +326,12 @@ impl Root {
                     .h_full()
                     .gap(px(12.))
                     .overflow_hidden()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        window.start_window_move();
+                    .on_mouse_down(MouseButton::Left, |event, window, _| {
+                        if event.click_count == 2 {
+                            window.zoom_window();
+                        } else {
+                            window.start_window_move();
+                        }
                     })
                     .child(
                         img(ImageSource::Image(icon))
@@ -214,7 +343,7 @@ impl Root {
                         div()
                             .text_size(px(13.))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(gpui::rgb(0xFFE2E8F0))
+                            .text_color(fl(0xFFE2E8F0))
                             .whitespace_nowrap()
                             .child(ui::APP_TITLE),
                     )
@@ -229,8 +358,7 @@ impl Root {
                             .child(subtitle),
                     ),
             )
-            // Theme toggle.
-            .child(
+            .child(with_tooltip(
                 div()
                     .id("theme-toggle")
                     .flex_none()
@@ -241,8 +369,7 @@ impl Root {
                     .justify_center()
                     .rounded(px(6.))
                     .text_color(accents.side_muted)
-                    .hover(|s| s.bg(accents.side_hover).text_color(accents.side_text))
-                    .text_size(px(15.))
+                    .hover(|style| style.bg(accents.side_hover).text_color(accents.side_text))
                     .on_click(cx.listener(|this, _, window, cx| {
                         let system_dark = is_system_dark(window);
                         this.theme_mode = toggled_theme_mode(this.theme_mode, system_dark);
@@ -258,7 +385,8 @@ impl Root {
                         })
                         .size_4(),
                     ),
-            )
+                "Theme wechseln",
+            ))
             .child(
                 div()
                     .flex_none()
@@ -267,30 +395,673 @@ impl Root {
                     .mx(px(12.))
                     .bg(accents.side_hover),
             )
-            // Minimize.
             .child(window_button(
                 "btn-minimize",
-                "\u{2212}",
+                IconName::Minus,
+                11.0,
                 accents,
                 cx.listener(|_, _, window, _| window.minimize_window()),
             ))
             .child(div().flex_none().w(px(8.)))
-            // Maximize / restore.
             .child(window_button(
                 "btn-maximize",
-                "\u{25A1}",
+                IconName::Square,
+                10.0,
                 accents,
                 cx.listener(|_, _, window, _| window.zoom_window()),
             ))
             .child(div().flex_none().w(px(8.)))
-            // Close.
             .child(window_button(
                 "btn-close",
-                "\u{2715}",
+                IconName::X,
+                11.0,
                 accents,
                 cx.listener(|_, _, window, _| window.remove_window()),
             ))
     }
+
+    fn render_startup(&self, tokens: &Tokens, accents: &Accents) -> impl IntoElement {
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(10.))
+            .text_size(px(13.))
+            .text_color(tokens.muted)
+            .child(if self.is_initializing() {
+                "Initialisierung…"
+            } else {
+                ""
+            })
+            .child(
+                div()
+                    .text_color(accents.red)
+                    .child(self.initial_error.clone().unwrap_or_default()),
+            )
+    }
+
+    fn render_onboarding(&self, tokens: &Tokens) -> impl IntoElement {
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .text_size(px(24.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(tokens.fg)
+                    .child("Einrichtung"),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(tokens.muted)
+                    .child(ui::CONTENT_PLACEHOLDER),
+            )
+    }
+
+    fn render_content(&self, tokens: &Tokens) -> impl IntoElement {
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(10.))
+            .min_h_0()
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(tokens.muted)
+                    .child(view_label(self.state.view)),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(tokens.muted)
+                    .child(ui::CONTENT_PLACEHOLDER),
+            )
+    }
+
+    fn render_shell(
+        &self,
+        cx: &mut Context<Self>,
+        tokens: &Tokens,
+        accents: &Accents,
+        addons: &AddonsState,
+    ) -> impl IntoElement {
+        div()
+            .flex_1()
+            .flex()
+            .min_h_0()
+            .child(self.render_sidebar(cx, tokens, accents, addons))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(self.render_content(tokens))
+                    .child(self.render_update_queue(cx, tokens, accents, addons))
+                    .child(self.render_status_bar(tokens, accents, addons)),
+            )
+    }
+
+    fn render_sidebar(
+        &self,
+        cx: &mut Context<Self>,
+        tokens: &Tokens,
+        accents: &Accents,
+        selected_addons: &AddonsState,
+    ) -> impl IntoElement {
+        let selected_id = self
+            .selected_installation()
+            .map(|installation| installation.id)
+            .unwrap_or_default();
+        let installations = self.state.settings.installations.clone();
+        let view = self.state.view;
+        let clients = installations.into_iter().map(|installation| {
+            let id = installation.id.clone();
+            let selected = id == selected_id;
+            let state = self.controller_state(&id);
+            client_item(
+                installation,
+                selected,
+                &state,
+                accents,
+                cx.listener(move |this, _, _, cx| this.select_installation(id.clone(), cx)),
+            )
+        });
+
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .w(px(232.))
+            .h_full()
+            .bg(tokens.side)
+            .border_r_1()
+            .border_color(tokens.line)
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(12.))
+                    .pt(px(16.))
+                    .pb(px(12.))
+                    .child(
+                        div()
+                            .px(px(4.))
+                            .pb(px(8.))
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(accents.side_label)
+                            .child("WOW-CLIENT"),
+                    )
+                    .children(clients),
+            )
+            .child(div().flex_none().h(px(1.)).mx(px(12.)).bg(tokens.line))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .p(px(12.))
+                    .child(nav_item(
+                        "nav-installed",
+                        IconName::Package,
+                        "Meine Addons",
+                        matches!(view, AppView::Installed | AppView::Detail),
+                        Some(selected_addons.addons.len()),
+                        accents,
+                        cx.listener(|this, _, _, cx| this.go(AppView::Installed, cx)),
+                    ))
+                    .child(nav_item(
+                        "nav-browse",
+                        IconName::Search,
+                        "Entdecken",
+                        matches!(view, AppView::Browse | AppView::BrowseDetail),
+                        None,
+                        accents,
+                        cx.listener(|this, _, _, cx| this.go(AppView::Browse, cx)),
+                    )),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .p(px(12.))
+                    .border_t_1()
+                    .border_color(tokens.line)
+                    .child(nav_item(
+                        "nav-backups",
+                        IconName::Archive,
+                        "Backups",
+                        view == AppView::Backups,
+                        None,
+                        accents,
+                        cx.listener(|this, _, _, cx| this.go(AppView::Backups, cx)),
+                    ))
+                    .child(nav_item(
+                        "nav-settings",
+                        IconName::SlidersHorizontal,
+                        "Einstellungen",
+                        view == AppView::Settings,
+                        None,
+                        accents,
+                        cx.listener(|this, _, _, cx| this.go(AppView::Settings, cx)),
+                    )),
+            )
+    }
+
+    fn render_status_bar(
+        &self,
+        tokens: &Tokens,
+        accents: &Accents,
+        addons: &AddonsState,
+    ) -> AnyElement {
+        let Some(installation) = self.selected_installation() else {
+            return div().into_any_element();
+        };
+        let errors = self.activity.error_count();
+        let summary = status_summary(&installation, addons, &self.state.settings, errors);
+        let protocol_color = if errors > 0 {
+            accents.red
+        } else {
+            tokens.muted
+        };
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .w_full()
+            .h(px(28.))
+            .px(px(16.))
+            .bg(tokens.alt)
+            .border_t_1()
+            .border_color(tokens.border)
+            .font_family(FONT_MONO)
+            .text_size(px(11.))
+            .text_color(tokens.muted)
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .child(
+                div()
+                    .w(px(6.))
+                    .h(px(6.))
+                    .rounded_full()
+                    .bg(accents.green)
+                    .flex_none(),
+            )
+            .child(div().flex_none().w(px(6.)))
+            .child(summary.installation)
+            .child(div().flex_none().w(px(16.)))
+            .child(summary.counts)
+            .child(div().flex_none().w(px(16.)))
+            .child(summary.last_check)
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("protocol-link")
+                    .flex_none()
+                    .text_color(protocol_color)
+                    .hover(|style| {
+                        style.text_color(if errors > 0 { accents.red } else { tokens.fg })
+                    })
+                    .child(summary.protocol),
+            )
+            .child(div().flex_none().w(px(16.)))
+            .child(summary.auto_update)
+            .into_any_element()
+    }
+
+    fn render_update_queue(
+        &self,
+        cx: &mut Context<Self>,
+        tokens: &Tokens,
+        accents: &Accents,
+        addons: &AddonsState,
+    ) -> AnyElement {
+        let on_expand = cx.listener(|this, _, _, cx| {
+            this.queue_expanded = !this.queue_expanded;
+            cx.notify();
+        });
+        let on_clear = cx.listener(|this, _, _, cx| this.clear_queue(cx));
+        Self::queue_panel(
+            cx,
+            self.queue_expanded,
+            on_expand,
+            on_clear,
+            tokens,
+            accents,
+            addons,
+        )
+    }
+
+    fn queue_panel(
+        cx: &App,
+        expanded: bool,
+        on_expand: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        on_clear: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        tokens: &Tokens,
+        accents: &Accents,
+        addons: &AddonsState,
+    ) -> AnyElement {
+        let Some(summary) = queue_summary(addons) else {
+            return div().into_any_element();
+        };
+        let color = shell_color(summary.color, tokens, accents);
+        let percent = (summary.progress * 100.0).round() as i64;
+        let rows = addons.queue.iter().map(|item| {
+            div()
+                .w(relative(0.5))
+                .px(px(14.))
+                .child(queue_row(item, tokens, accents, cx))
+                .into_any_element()
+        });
+
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .w_full()
+            .bg(tokens.surface)
+            .border_t_1()
+            .border_color(tokens.border)
+            .shadow(vec![BoxShadow {
+                color: fl(0x0F0F172A).into(),
+                offset: point(px(0.), px(-4.)),
+                blur_radius: px(6.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .px(px(28.))
+                    .py(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap(px(10.))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(tokens.fg)
+                                            .child(summary.title),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(12.))
+                                            .text_color(tokens.muted)
+                                            .child(format!(
+                                                "{} / {}",
+                                                summary.finished, summary.total
+                                            )),
+                                    ),
+                            )
+                            .when_some(addons.backup_message.clone(), |this, message| {
+                                this.child(
+                                    div()
+                                        .mt(px(2.))
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(11.))
+                                        .text_color(tokens.muted)
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(message),
+                                )
+                            }),
+                    )
+                    .child(div().w(px(260.)).flex_none().child(progress_with_style(
+                        "queue-total",
+                        Some(summary.progress as f32),
+                        6.0,
+                        color.into(),
+                        cx,
+                    )))
+                    .child(
+                        div()
+                            .w(px(40.))
+                            .flex_none()
+                            .font_family(FONT_MONO)
+                            .text_size(px(12.))
+                            .text_color(tokens.fg)
+                            .text_align(TextAlign::Right)
+                            .child(format!("{percent}%")),
+                    )
+                    .child(
+                        div()
+                            .id("queue-expand")
+                            .flex_none()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(accents.blue)
+                            .hover(|style| style.text_color(accents.blue_hover))
+                            .on_click(on_expand)
+                            .child(if expanded { "Einklappen" } else { "Details" }),
+                    )
+                    .when(summary.done, |this| {
+                        this.child(
+                            icon_button("queue-clear", IconName::X, "Schließen", false, cx)
+                                .tooltip("Schließen")
+                                .on_click(on_clear),
+                        )
+                    }),
+            )
+            .when(expanded, |this| {
+                this.child(
+                    div()
+                        .id("queue-details")
+                        .max_h(px(140.))
+                        .overflow_y_scroll()
+                        .px(px(28.))
+                        .pb(px(12.))
+                        .child(div().flex().flex_wrap().children(rows)),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+fn client_item(
+    installation: WowInstallation,
+    selected: bool,
+    state: &AddonsState,
+    accents: &Accents,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let updates = state.updatable().len();
+    let dot_color = if selected {
+        accents.orange
+    } else {
+        accents.side_dot_border
+    };
+    let dot_fill: Hsla = if selected {
+        accents.orange.into()
+    } else {
+        transparent_white()
+    };
+    let background: Hsla = if selected {
+        accents.side_hover.into()
+    } else {
+        transparent_white()
+    };
+    div()
+        .id(format!("client-{}", installation.id))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .px(px(10.))
+        .py(px(8.))
+        .mb(px(2.))
+        .rounded(px(6.))
+        .bg(background)
+        .hover(|style| style.bg(accents.side_hover))
+        .on_click(on_click)
+        .child(
+            div()
+                .w(px(8.))
+                .h(px(8.))
+                .flex_none()
+                .rounded_full()
+                .border_1()
+                .border_color(dot_color)
+                .bg(dot_fill),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(accents.side_text)
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(installation.label.clone()),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.))
+                        .text_color(accents.side_label)
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(installation_version(&installation).to_string()),
+                ),
+        )
+        .when(updates > 0, |this| {
+            this.child(
+                div()
+                    .flex_none()
+                    .px(px(6.))
+                    .rounded(px(4.))
+                    .bg(accents.orange)
+                    .text_color(fl(0xFFFFFFFF))
+                    .text_size(px(10.))
+                    .font_weight(FontWeight::BOLD)
+                    .line_height(relative(1.6))
+                    .child(updates.to_string()),
+            )
+        })
+        .into_any_element()
+}
+
+fn nav_item(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    active: bool,
+    count: Option<usize>,
+    accents: &Accents,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let color = if active {
+        accents.side_text
+    } else {
+        accents.side_muted
+    };
+    let background: Hsla = if active {
+        accents.side_hover.into()
+    } else {
+        transparent_white()
+    };
+    div()
+        .id(id)
+        .relative()
+        .flex()
+        .items_center()
+        .w_full()
+        .h(px(36.))
+        .px(px(12.))
+        .rounded(px(6.))
+        .bg(background)
+        .hover(|style| style.bg(accents.side_hover))
+        .on_click(on_click)
+        .when(active, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(7.))
+                    .bottom(px(7.))
+                    .w(px(3.))
+                    .rounded(px(2.))
+                    .bg(accents.orange),
+            )
+        })
+        .child(Icon::new(icon).with_size(px(16.)).text_color(color))
+        .child(div().flex_none().w(px(10.)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(13.))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(color)
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(label),
+        )
+        .when_some(count, |this, count| {
+            this.child(
+                div()
+                    .flex_none()
+                    .font_family(FONT_MONO)
+                    .text_size(px(11.))
+                    .text_color(accents.side_label)
+                    .child(count.to_string()),
+            )
+        })
+}
+
+fn queue_row(item: &QueueItem, tokens: &Tokens, accents: &Accents, cx: &App) -> AnyElement {
+    let (label, label_color) = queue_stage_style(item.stage);
+    let label_color = shell_color(label_color, tokens, accents);
+    let bar_color = match item.stage {
+        QueueStage::Done => accents.green,
+        QueueStage::Failed => accents.red,
+        _ => accents.blue,
+    };
+    div()
+        .id(format!("queue-row-{}", item.addon_id))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .py(px(5.))
+        .border_t_1()
+        .border_color(tokens.border)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tokens.fg)
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(item.name.clone()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .font_family(FONT_MONO)
+                .text_size(px(11.))
+                .text_color(tokens.muted)
+                .whitespace_nowrap()
+                .child(version_transition(item)),
+        )
+        .child(div().w(px(80.)).flex_none().child(progress_with_style(
+            format!("queue-progress-{}", item.addon_id),
+            Some(item.progress as f32),
+            4.0,
+            bar_color.into(),
+            cx,
+        )))
+        .child(
+            div()
+                .w(px(64.))
+                .flex_none()
+                .text_align(TextAlign::Right)
+                .text_size(px(10.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(label_color)
+                .child(label),
+        )
+        .when_some(item.error.clone(), with_tooltip)
+        .into_any_element()
 }
 
 fn toggled_theme_mode(mode: ThemeMode, system_dark: bool) -> ThemeMode {
@@ -336,40 +1107,18 @@ fn map_theme(mode: AppThemeMode) -> ThemeMode {
     }
 }
 
-fn view_label(view: AppView) -> &'static str {
-    match view {
-        AppView::Installed => "Meine Addons",
-        AppView::Browse => "Entdecken",
-        AppView::Detail | AppView::BrowseDetail => "Details",
-        AppView::Backups => "Backups",
-        AppView::Settings => "Einstellungen",
-        AppView::Onboarding => "Einrichtung",
-    }
-}
-
-fn subtitle_for(state: &AppState) -> SharedString {
-    if state.view == AppView::Onboarding {
-        return "Einrichtung".into();
-    }
-    let page = view_label(state.view);
-    match state.settings.selected_installation() {
-        Some(installation) => format!("{} — {page}", installation.label).into(),
-        None => page.into(),
-    }
-}
-
 /// A circular title-bar window control button (22x22), as in the Flutter app.
-/// Clickable divs must be stateful (`.id(...)`) for `on_click`.
 fn window_button(
     id: &'static str,
-    glyph: &'static str,
+    icon: IconName,
+    icon_size: f32,
     accents: &Accents,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let hover_color = if glyph == "\u{2715}" {
+    let hover_color = if icon == IconName::X {
         accents.red
     } else {
-        accents.side_hover
+        fl(0xFF334155)
     };
     div()
         .id(id)
@@ -381,19 +1130,23 @@ fn window_button(
         .justify_center()
         .rounded_full()
         .bg(accents.side_hover)
-        .text_color(gpui::rgb(0xFFCBD5E1))
-        .text_size(px(11.))
-        .hover(move |s| s.bg(hover_color))
+        .text_color(fl(0xFFCBD5E1))
+        .hover(move |style| style.bg(hover_color))
         .on_click(on_click)
-        .child(glyph)
+        .child(Icon::new(icon).with_size(px(icon_size)))
 }
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_state();
         let system_dark = is_system_dark(window);
         let is_dark = self.is_dark(system_dark);
         let tokens = Tokens::for_mode(self.theme_mode, system_dark);
         let accents = Accents::new();
+        let initializing = self.is_initializing();
+        let failed = self.initial_error.is_some();
+        let onboarding = !initializing && !failed && is_onboarding(&self.state);
+        let addons = self.selected_addons_state().unwrap_or_default();
 
         div()
             .size_full()
@@ -403,76 +1156,14 @@ impl Render for Root {
             .text_color(tokens.fg)
             .font_family(FONT_SANS)
             .child(self.render_title_bar(cx, &tokens, &accents, is_dark))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(10.))
-                    .text_size(px(13.))
-                    .text_color(tokens.muted)
-                    .child(
-                        self.selected_installation_label()
-                            .map(|label| format!("{} · {label}", view_label(self.state.view)))
-                            .unwrap_or_else(|| view_label(self.state.view).to_string()),
-                    )
-                    .child(if self.is_initializing() {
-                        "Initialisierung…"
-                    } else {
-                        ""
-                    })
-                    .child(
-                        div()
-                            .text_color(accents.red)
-                            .child(self.initial_error.clone().unwrap_or_default()),
-                    )
-                    .child(format!(
-                        "Protokoll · {} Fehler",
-                        self.activity.error_count()
-                    ))
-                    .child(ui::CONTENT_PLACEHOLDER)
-                    .child(ui::background_task_progress(
-                        f64::from(self.progress) * 100.0,
-                    ))
-                    .child(progress("demo-progress", Some(self.progress), cx))
-                    // Task 1.5 spike: native folder dialog via XDG portal.
-                    .child(
-                        button(
-                            "pick-folder",
-                            ui::PICK_FOLDER,
-                            ButtonKind::Outline,
-                            false,
-                            cx,
-                        )
-                        .mt(px(8.))
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            let (tx, mut rx) =
-                                tokio::sync::mpsc::unbounded_channel::<Option<String>>();
-                            runtime().spawn(async move {
-                                let picked = crate::platform::pick_folder().await;
-                                let _ = tx.send(picked.map(|p| p.display().to_string()));
-                            });
-                            // Context::spawn hands us this view's WeakEntity.
-                            cx.spawn(async move |weak, cx| {
-                                if let Some(result) = rx.recv().await {
-                                    let _ = weak.update(cx, |entity, cx| {
-                                        entity.picked_folder = result;
-                                        cx.notify();
-                                    });
-                                }
-                            })
-                            .detach();
-                        })),
-                    )
-                    .child(
-                        self.picked_folder
-                            .clone()
-                            .map(|p| ui::picked_folder(&p))
-                            .unwrap_or_default(),
-                    ),
-            )
+            .child(if initializing || failed {
+                self.render_startup(&tokens, &accents).into_any_element()
+            } else if onboarding {
+                self.render_onboarding(&tokens).into_any_element()
+            } else {
+                self.render_shell(cx, &tokens, &accents, &addons)
+                    .into_any_element()
+            })
     }
 }
 
@@ -505,6 +1196,7 @@ pub fn run() {
                 },
                 cx,
                 move |window, cx| {
+                    window.set_window_title(ui::APP_TITLE);
                     let activity = window_activity.clone();
                     cx.new(|cx| Root::new(window, cx, None, activity, None))
                 },
@@ -520,24 +1212,6 @@ pub fn run() {
                     let system_dark = is_system_dark(window);
                     root.complete_initialization(result, activity, system_dark, cx);
                 });
-
-                // Preserve the milestone-0 foreground/background bridge while
-                // the full pages are assembled in the following UI tasks.
-                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<f32>();
-                runtime().spawn(async move {
-                    for step in 0..=100u32 {
-                        tokio::time::sleep(Duration::from_millis(30)).await;
-                        if tx.send(step as f32 / 100.0).is_err() {
-                            break;
-                        }
-                    }
-                });
-                while let Some(progress) = rx.recv().await {
-                    let _ = weak.update(cx, |entity, cx| {
-                        entity.progress = progress;
-                        cx.notify();
-                    });
-                }
             })
             .detach();
         });

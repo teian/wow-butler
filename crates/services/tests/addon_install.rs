@@ -522,6 +522,7 @@ async fn controller_marks_failed_reinstall_and_clears_finished_queue() {
 
     let state = controller.state();
     assert_eq!(state.queue.len(), 1);
+    assert_eq!(state.queue[0].from_version.as_deref(), Some("0.9"));
     assert_eq!(state.queue[0].stage, QueueStage::Failed);
     assert!(state.queue[0].error.as_deref().unwrap().contains("500"));
     assert!(

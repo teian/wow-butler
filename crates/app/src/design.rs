@@ -915,15 +915,28 @@ fn clamp_unit(value: f32) -> f32 {
     }
 }
 
-/// Linear progress. `Some(0.0..=1.0)` is determinate; `None` is indeterminate.
+/// Linear blue progress at the default 4px height. `Some(0.0..=1.0)` is
+/// determinate; `None` is indeterminate.
 pub fn progress(id: impl Into<ElementId>, value: Option<f32>, cx: &App) -> AnyElement {
+    let color = current(cx).accents.blue.into();
+    progress_with_style(id, value, 4.0, color, cx)
+}
+
+/// Linear progress with the Flutter primitive's optional height and color.
+pub fn progress_with_style(
+    id: impl Into<ElementId>,
+    value: Option<f32>,
+    height: f32,
+    color: Hsla,
+    cx: &App,
+) -> AnyElement {
     let design = current(cx);
     let id = id.into();
     match value {
         Some(value) => div()
             .id(id)
             .w_full()
-            .h(px(4.0))
+            .h(px(height.max(1.0)))
             .overflow_hidden()
             .rounded_full()
             .bg(design.tokens.track)
@@ -932,12 +945,12 @@ pub fn progress(id: impl Into<ElementId>, value: Option<f32>, cx: &App) -> AnyEl
                     .h_full()
                     .w(relative(clamp_unit(value)))
                     .rounded_full()
-                    .bg(design.accents.blue),
+                    .bg(color),
             )
             .into_any_element(),
         None => Progress::new(id)
             .loading(true)
-            .color(design.accents.blue)
+            .color(color)
             .with_size(component::Size::XSmall)
             .into_any_element(),
     }

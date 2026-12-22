@@ -113,13 +113,24 @@ verification required before it counts as at parity.
 
 ### desktop-shell
 - [x] Main window + custom title bar — manual: task 1.3 (screenshot)
-- [ ] Navigation/sidebar/status bar/queue — manual: task 7.3
+- [~] Navigation/sidebar/status bar/queue — auto: task 7.3 presentation tests and isolated shell/queue render smoke; manual interaction and page-by-page parity: task 7.17
 - [ ] Activity log + toasts + Protokoll dialog — manual: task 7.4
 - [ ] My Addons page — manual: task 7.5
 - [ ] System tray + close-to-tray — manual: tasks 1.4, 7.13
 - [ ] Background scheduler — auto: task 6.7 (time-injected)
 - [ ] Native dialogs + external links — manual: tasks 1.5, 7.14
 - [ ] Theme tokens + German formatting — auto: task 2.8/2.9 + manual: 7.2
+
+Task 7.3 notes:
+- `AppServices` owns one shared controller per installation for UI, backups and
+  scheduler; the root refreshes its state snapshot from that composition root on
+  every render instead of maintaining a divergent settings copy.
+- Queue rows intentionally show **current → target** because the desktop-shell
+  spec requires both versions. Flutter 1.4.1 renders only the target; this is a
+  spec-led divergence to revisit during the final parity review (task 7.17).
+- GPUI `test-support` interaction tests remain task 7.16. Its current dependency
+  chain selects `proptest 1.12` (Rust 1.88), while the workspace declares Rust
+  1.85; do not enable it without deliberately resolving that toolchain mismatch.
 
 ### build-packaging
 - [x] Cargo build + pinned toolchain + `Cargo.lock` — auto: task 1.1
