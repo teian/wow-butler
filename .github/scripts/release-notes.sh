@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Prints the release description: a table that links every build artifact,
-# followed by GitHub's generated notes.
+# Prints the release description: the changelog section for this version,
+# a table that links every build artifact, followed by GitHub's generated notes.
 #
 # Usage: release-notes.sh <tag> <owner/repo> <dist dir> [generated notes file]
 #
-# Without the notes file only the download table is printed.
+# Without the notes file only the changelog and download table are printed.
 set -euo pipefail
 
 tag=$1
@@ -16,6 +16,26 @@ base="https://github.com/$repo/releases/download/$tag"
 
 # Percent-encodes a file name for use in a download URL.
 urlencode() { jq -rn --arg s "$1" '$s | @uri'; }
+
+# Extract the changelog section for this version from CHANGELOG.md.
+# The tag is vX.Y.Z; the changelog heading is ## [X.Y.Z].
+changelog_section() {
+  local version="${tag#v}"
+  local changelog="$(dirname "$0")/../../CHANGELOG.md"
+  if [[ ! -f "$changelog" ]]; then
+    return 0
+  fi
+  # Print from "## [version]" until the next "## [" or end of file.
+  awk -v ver="$version" '
+    $0 ~ "^## \\[" ver "\\]" { in_section=1 }
+    in_section && $0 ~ "^## \\[" && $0 !~ "^## \\[" ver "\\]" { exit }
+    in_section { print }
+  ' "$changelog"
+}
+
+# Print the changelog for this version first.
+changelog_section
+echo
 
 # Display order of the platforms; each entry is "label|install hint", where
 # FILE stands for the file name.
@@ -73,12 +93,12 @@ for index in "${!categories[@]}"; do
   printf '%s' "${rows[$index]:-}"
 done
 echo
-echo "The builds are not signed or notarized. Verify downloads with the"
-echo "included `SHA256SUMS.txt` files."
+echo 'The builds are not signed or notarized. Verify downloads with the'
+echo 'included `SHA256SUMS.txt` files.'
 echo
-echo "**Windows note:** The Inno Setup `setup.exe` installer has been replaced"
-echo "by the MSI. If you previously installed via Inno Setup, uninstall it"
-echo "first, then install the MSI. Your data is not affected."
+echo '**Windows note:** The Inno Setup `setup.exe` installer has been replaced'
+echo 'by the MSI. If you previously installed via Inno Setup, uninstall it'
+echo 'first, then install the MSI. Your data is not affected.'
 
 if [[ -n "$notes" && -s "$notes" ]]; then
   echo
