@@ -61,22 +61,22 @@ pub enum TrayEvent {
 /// `org.kde.StatusNotifierWatcher`.
 #[cfg(target_os = "linux")]
 pub fn detect_tray_host() -> bool {
-    use dbus::blocking::Connection;
-    let Ok(connection) = Connection::new_session() else {
+    use zbus::blocking::Connection;
+    let Ok(connection) = Connection::session() else {
         return false;
     };
-    let proxy = connection.with_proxy(
-        "org.freedesktop.DBus",
+    let Ok(reply) = connection.call_method(
+        Some("org.freedesktop.DBus"),
         "/org/freedesktop/DBus",
-        std::time::Duration::from_millis(500),
-    );
-    let (has_owner,): (bool,) = proxy
-        .method_call(
-            "org.freedesktop.DBus",
-            "NameHasOwner",
-            ("org.kde.StatusNotifierWatcher",),
-        )
-        .unwrap_or((false,));
+        Some("org.freedesktop.DBus"),
+        "NameHasOwner",
+        &"org.kde.StatusNotifierWatcher",
+    ) else {
+        return false;
+    };
+    let Ok(has_owner) = reply.body().deserialize::<bool>() else {
+        return false;
+    };
     has_owner
 }
 
@@ -94,7 +94,7 @@ pub struct TrayIcon {
 
 #[cfg(target_os = "linux")]
 struct PlatformTray {
-    _handle: ksni::Handle<WowButlerTray>,
+    _handle: ksni::blocking::Handle<WowButlerTray>,
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -191,10 +191,9 @@ impl TrayIcon {
 
 #[cfg(target_os = "linux")]
 fn platform_create(on_event: Arc<dyn Fn(TrayEvent) + Send + Sync>) -> Option<PlatformTray> {
+    use ksni::blocking::TrayMethods;
     let tray = WowButlerTray { on_event };
-    let service = ksni::TrayService::new(tray);
-    let handle = service.handle();
-    service.spawn();
+    let handle = tray.spawn().ok()?;
     Some(PlatformTray { _handle: handle })
 }
 

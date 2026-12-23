@@ -172,7 +172,10 @@ impl Scanner {
             let Ok(entry) = entry else { continue };
             if entry.file_type().is_file() {
                 let path = entry.path().to_path_buf();
-                file_map.insert(path.to_string_lossy().to_lowercase(), path);
+                // Normalize path separators to `/` so include lookups match
+                // regardless of platform (Windows walkdir yields `\`).
+                let key = path.to_string_lossy().replace('\\', "/").to_lowercase();
+                file_map.insert(key, path);
             }
         }
         Self {
@@ -221,7 +224,7 @@ impl Scanner {
         let mut seen: HashSet<PathBuf> = HashSet::new();
 
         let mut all: Vec<PathBuf> = self.file_map.values().cloned().collect();
-        all.sort_by_key(|p| p.to_string_lossy().to_lowercase());
+        all.sort_by_key(|p| p.to_string_lossy().replace('\\', "/").to_lowercase());
         for file in all {
             let rel = self.rel_lower(&file, &parent);
             if toc_file_re().is_match(&rel).unwrap_or(false) {
@@ -243,7 +246,11 @@ impl Scanner {
         seen: &mut HashSet<PathBuf>,
         per_line: bool,
     ) {
-        let key = path.clean().to_string_lossy().to_lowercase();
+        let key = path
+            .clean()
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_lowercase();
         let Some(real) = self.file_map.get(&key).cloned() else {
             return;
         };
@@ -297,7 +304,7 @@ impl Scanner {
             };
             re.captures_iter(&content)
                 .filter_map(|c| c.ok())
-                .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
+                .filter_map(|c| c.get(1).map(|m| m.as_str().trim().to_string()))
                 .collect()
         };
 

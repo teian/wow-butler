@@ -43,7 +43,7 @@ pub fn extract_archive_safely<R: Read + Seek>(
         if entry.is_dir() || is_symlink_mode(entry.unix_mode()) || !entry.is_file() {
             continue;
         }
-        let name = entry.name().replace('\\', "/");
+        let name = entry.name()?.replace('\\', "/");
         let target = root.join(&name).clean();
         // Zip-slip containment: only write inside the extraction root.
         if !target.starts_with(&root) {

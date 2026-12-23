@@ -404,9 +404,7 @@ fn registry(api: &ApiClient, settings: &AppSettings) -> SourceRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::activity::ActivityLevel;
-    use wow_butler_core::models::{GameFlavor, InstalledAddon, WowClientType};
-    use wow_butler_services::DetectorPlatform;
+    use wow_butler_core::models::{GameFlavor, WowClientType};
 
     fn installation(id: &str, path: &std::path::Path) -> WowInstallation {
         WowInstallation {
@@ -503,14 +501,21 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn initialization_dedupes_and_shares_settings() {
+        use crate::activity::ActivityLevel;
+        use wow_butler_core::models::InstalledAddon;
+        use wow_butler_services::DetectorPlatform;
+
         let temp = tempfile::tempdir().unwrap();
-        let direct = temp.path().join("direct/_retail_");
-        let linked = temp.path().join("linked/_retail_");
+        // macOS symlinks /var -> /private/var. Canonicalize so stored paths
+        // match the canonical paths used by the dedup logic.
+        let temp_root = std::fs::canonicalize(temp.path()).unwrap();
+        let direct = temp_root.join("direct/_retail_");
+        let linked = temp_root.join("linked/_retail_");
         std::fs::create_dir_all(direct.join("Interface/AddOns")).unwrap();
         std::fs::create_dir_all(direct.join("WTF")).unwrap();
         std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&direct, &linked).unwrap();
-        let storage = Storage::new(temp.path().join("data"));
+        let storage = Storage::new(temp_root.join("data"));
         let settings = AppSettings {
             installations: vec![installation("a", &direct), installation("b", &linked)],
             selected_installation_id: Some("b".to_string()),
@@ -519,11 +524,11 @@ mod tests {
         storage.save_settings(&settings).await.unwrap();
         let detector = InstallationDetector::with_platform_and_home(
             DetectorPlatform::Linux,
-            temp.path().to_path_buf(),
+            temp_root.to_path_buf(),
         );
         let activity = ActivityLog::default();
         let services = AppServices::initialize_with_detector_and_activity(
-            temp.path().join("data"),
+            temp_root.join("data"),
             detector,
             activity.clone(),
         )

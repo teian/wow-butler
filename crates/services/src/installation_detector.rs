@@ -471,6 +471,7 @@ mod tests {
         client
     }
 
+    #[cfg(unix)]
     fn stored_installation(id: &str, path: &Path, client_type: WowClientType) -> WowInstallation {
         WowInstallation {
             id: id.to_string(),
@@ -565,18 +566,26 @@ mod tests {
 
     #[test]
     fn installation_ids_match_dart_oracle() {
-        let linux = detector(DetectorPlatform::Linux, Path::new("unused"));
-        assert_eq!(
-            linux.installation_id(Path::new("/wow/_retail_")).unwrap(),
-            "7dff35f83957b81eadf40061daf910e48c61c990"
-        );
-        assert_eq!(
-            linux
-                .installation_id(Path::new("/wow/../wow/_classic_era_"))
-                .unwrap(),
-            "8dbcd52d125b8e7c23cf404bf0af9d4a21033dd8"
-        );
+        // Linux path assertions use installation_id() which calls
+        // normalize_absolute() — host-OS-dependent. On Windows, absolute()
+        // prepends a drive letter to Unix-style paths, changing the hash.
+        #[cfg(unix)]
+        {
+            let linux = detector(DetectorPlatform::Linux, Path::new("unused"));
+            assert_eq!(
+                linux.installation_id(Path::new("/wow/_retail_")).unwrap(),
+                "7dff35f83957b81eadf40061daf910e48c61c990"
+            );
+            assert_eq!(
+                linux
+                    .installation_id(Path::new("/wow/../wow/_classic_era_"))
+                    .unwrap(),
+                "8dbcd52d125b8e7c23cf404bf0af9d4a21033dd8"
+            );
+        }
 
+        // Windows paths use installation_id_for_normalized() directly,
+        // bypassing host-OS-dependent normalize_absolute().
         let windows = detector(DetectorPlatform::Windows, Path::new("unused"));
         assert_eq!(
             windows.installation_id_for_normalized(Path::new(r"C:\Wow\_Retail_")),
@@ -746,16 +755,19 @@ mod tests {
     #[tokio::test]
     async fn dedupe_prefers_id_then_canonical_path_then_first_seen() {
         let temp = tempfile::tempdir().unwrap();
-        let real = temp.path().join("real");
+        // macOS symlinks /var -> /private/var and /tmp -> /private/tmp.
+        // Canonicalize the temp root so stored paths match canonical paths.
+        let temp_root = std::fs::canonicalize(temp.path()).unwrap();
+        let real = temp_root.join("real");
         let client = create_client(&real.join(WOW_FOLDER), "_retail_");
-        let link = temp.path().join("link");
-        let link2 = temp.path().join("link2");
+        let link = temp_root.join("link");
+        let link2 = temp_root.join("link2");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         std::os::unix::fs::symlink(&real, &link2).unwrap();
         let linked = link.join(WOW_FOLDER).join("_retail_");
         let linked2 = link2.join(WOW_FOLDER).join("_retail_");
-        let other = create_client(&temp.path().join("elsewhere"), "_classic_era_");
-        let detector = detector(DetectorPlatform::Linux, temp.path());
+        let other = create_client(&temp_root.join("elsewhere"), "_classic_era_");
+        let detector = detector(DetectorPlatform::Linux, &temp_root);
 
         let direct_entry = stored_installation("a", &client, WowClientType::Retail);
         let linked_entry = stored_installation("b", &linked, WowClientType::Retail);

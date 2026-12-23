@@ -210,10 +210,14 @@ mod tests {
     }
 
     fn manager(temp: &tempfile::TempDir) -> (InstallationManager, Storage) {
-        let storage = Storage::new(temp.path().to_path_buf());
+        manager_at(temp.path())
+    }
+
+    fn manager_at(path: &Path) -> (InstallationManager, Storage) {
+        let storage = Storage::new(path.to_path_buf());
         let detector = InstallationDetector::with_platform_and_home(
             DetectorPlatform::Linux,
-            temp.path().to_path_buf(),
+            path.to_path_buf(),
         );
         (InstallationManager::new(storage.clone(), detector), storage)
     }
@@ -313,11 +317,14 @@ mod tests {
     #[tokio::test]
     async fn dedupe_persists_canonical_winner_and_selection_fallback() {
         let temp = tempfile::tempdir().unwrap();
-        let (manager, storage) = manager(&temp);
-        let real = temp.path().join("real");
+        // macOS symlinks /var -> /private/var. Canonicalize so stored paths
+        // match the canonical paths used by the dedup logic.
+        let temp_root = std::fs::canonicalize(temp.path()).unwrap();
+        let (manager, storage) = manager_at(&temp_root);
+        let real = temp_root.join("real");
         let direct = real.join("World of Warcraft/_retail_");
         std::fs::create_dir_all(direct.join("Interface")).unwrap();
-        let link = temp.path().join("link");
+        let link = temp_root.join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let linked = link.join("World of Warcraft/_retail_");
 
