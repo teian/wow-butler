@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+env:
+  RUST_VERSION: "1.100.0"
+  NFPM_VERSION: "2.49.2"
+
 jobs:
   build:
     name: Build ${{ matrix.target }}
@@ -22,7 +26,7 @@ jobs:
           - target: windows
             runner: windows-2022
           - target: macos
-            runner: macos-14
+            runner: macos-latest
     defaults:
       run:
         shell: bash
@@ -36,16 +40,33 @@ jobs:
           sudo apt-get install -y clang cmake ninja-build pkg-config \
             libx11-dev libxi-dev libxcursor-dev libxrandr-dev \
             libgl1-mesa-dev libglu1-mesa-dev libxkbcommon-dev \
-            libwayland-dev libxkbcommon-x11-dev
+            libwayland-dev libxkbcommon-x11-dev \
+            libfontconfig1-dev libfreetype6-dev
 
-      - name: Install mise
-        uses: jdx/mise-action@main
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: rustfmt, clippy
 
-      - name: Install pinned tools (rust, just, nfpm)
-        run: mise install
+      - name: Install nfpm (Linux)
+        if: matrix.target == 'linux'
+        run: |
+          set -e
+          curl -fsSL -o /tmp/nfpm.tar.gz "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+          tar -xzf /tmp/nfpm.tar.gz -C /tmp nfpm
+          sudo install -m 755 /tmp/nfpm /usr/local/bin/nfpm
 
-      - name: Cache cargo registry
-        uses: actions/cache@main
+      - name: Install nfpm (Windows)
+        if: matrix.target == 'windows'
+        shell: powershell
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/goreleaser/nfpm/releases/download/v${env:NFPM_VERSION}/nfpm_${env:NFPM_VERSION}_Windows_x86_64.zip" -OutFile "$env:RUNNER_TEMP\nfpm.zip"
+          Expand-Archive -Path "$env:RUNNER_TEMP\nfpm.zip" -DestinationPath "$env:RUNNER_TEMP\nfpm-bin" -Force
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:RUNNER_TEMP\nfpm-bin"
+
+      - name: Cache cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -55,19 +76,38 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - name: Check (fmt + clippy)
-        run: mise exec -- just check
+      - name: Configure git identity
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@localhost"
+          git config --global init.defaultBranch main
 
-      - name: Test (headless crates)
-        run: mise exec -- cargo test -p wow-butler-core -p wow-butler-sources -p wow-butler-services
+      - name: Format check
+        run: cargo fmt --check
 
-      - name: Test (app)
-        run: mise exec -- cargo test -p wow-butler-app
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Build and package
-        run: mise exec -- just package
+      - name: Test
+        run: cargo test --workspace
 
-      - name: Upload packages and checksums
+      - name: Build release
+        run: cargo build --release -p wow-butler-app --bin wow_butler
+
+      - name: Package (Linux)
+        if: matrix.target == 'linux'
+        run: bash tool/package-linux.sh --skip-build
+
+      - name: Package (Windows)
+        if: matrix.target == 'windows'
+        shell: powershell
+        run: "& tool/package-windows.ps1 -SkipBuild"
+
+      - name: Package (macOS)
+        if: matrix.target == 'macos'
+        run: bash tool/package-macos.sh --skip-build
+
+      - name: Upload packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wow-butler-${{ matrix.target }}

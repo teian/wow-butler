@@ -34,7 +34,7 @@ if ($Version -notmatch '^\d+\.\d+\.\d+$') {
 }
 
 # MSI ProductVersion: numeric MAJOR.MINOR.PATCH (first three components)
-$MsiVersion = $Version
+# nFPM normalizes the version automatically from the top-level version field.
 
 $Arch = "x64"
 $Dist = "$Root\dist"
@@ -82,13 +82,10 @@ if (-not $ArchiveOnly) {
 
     Copy-Item $Binary "$Staging\app\wow_butler.exe"
     Copy-Item "$Root\LICENSE" "$Staging\app\LICENSE"
-    Copy-Item "$Root\assets\icon\wow-butler.ico" "$Staging\app\wow-butler.ico"
 
     # Generate nfpm config with actual version
     $nfpmConfig = Get-Content "$Root\packaging\windows\nfpm.yaml" -Raw
     $nfpmConfig = $nfpmConfig -replace '__VERSION__', $Version
-    $nfpmConfig = $nfpmConfig -replace '__MSI_VERSION__', $MsiVersion
-    $nfpmConfig = $nfpmConfig -replace '__ARCH__', $Arch
     Set-Content "$Staging\nfpm.yaml" $nfpmConfig
 
     Push-Location $Staging

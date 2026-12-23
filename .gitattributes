@@ -1,0 +1,17 @@
+# Force LF line endings for all files to ensure consistent file contents
+# (and therefore consistent hash-based fingerprints) across platforms.
+# Without this, Windows checkouts with core.autocrlf=true convert LF to CRLF,
+# changing file contents and breaking hash-based tests.
+* text=auto eol=lf
+
+# Binary files should not be modified
+*.png binary
+*.ico binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.zip binary
+*.gz binary
